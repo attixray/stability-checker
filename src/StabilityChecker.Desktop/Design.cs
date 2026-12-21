@@ -144,6 +144,7 @@ static class UI
         ["play"] = "M6 4L20 12L6 20Z",
         ["arrow"] = "M4 12H20M14 6L20 12L14 18",
         ["down"] = "M6 9L12 15L18 9",
+        ["left"] = "M15 6L9 12L15 18",
         ["right"] = "M9 6L15 12L9 18",
         ["close"] = "M5 5L19 19M19 5L5 19",
         ["min"] = "M4 12H20",

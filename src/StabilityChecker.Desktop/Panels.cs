@@ -61,7 +61,8 @@ sealed partial class Dashboard
         var minPower = Samples.Definitions[Signal.Power].Format(current.Window(Signal.Power).Stats.Min);
         var maxHeat = Samples.Definitions[Signal.Heat].Format(current.Window(Signal.Heat).Stats.Max);
         var maxPower = Samples.Definitions[Signal.Power].Format(current.Window(Signal.Power).Stats.Max);
-        tray.ToolTipText = $"Stability Checker\n{CurrentStatus()} · CPU {heat} · {power}\nMin (1 h) {minHeat} · {minPower}\nMax (1 h) {maxHeat} · {maxPower}";
+        string update = pending == null ? "" : " · Update available";
+        tray.ToolTipText = $"Stability Checker{update}\n{CurrentStatus()} · CPU {heat} · {power}\nMin (1 h) {minHeat} · {minPower}\nMax (1 h) {maxHeat} · {maxPower}";
         pauseItem.Header = paused ? "Resume view" : "Pause view";
     }
     Control Overlay()
@@ -86,7 +87,7 @@ sealed partial class Dashboard
                 var item = Col("28,*,22", icon, txt, session == data ? UI.Icon("check", 17, Ink) : new Border());
                 list.Children.Add(Tap(Box(item, session == data ? Hover : null, 6, pad: new(10, 9)), () =>
                 {
-                    data = session; minutes = 60; pinned = null; panel = ""; Rebuild();
+                    data = session; page = View.Overview; minutes = 60; pinned = null; panel = ""; Rebuild();
                 }));
             }
             var drop = Box(list, Card, 9, Line, new(5)); drop.Width = 284;
@@ -167,29 +168,52 @@ sealed partial class Dashboard
         catch { info = "Setup cancelled or access was denied."; }
         finally { setupRunning = false; Rebuild(); }
     }
-    async Task CheckUpdates()
+    DateTime nextUpdateCheck = DateTime.UtcNow.AddSeconds(12);
+    bool checking;
+    const string ReleasesRepo = "https://github.com/attixray/stability-checker";
+
+    async Task CheckUpdates(bool automatic = false)
     {
-        if (setupRunning || renderOnly) return;
+        if (checking || setupRunning || renderOnly || disposed || (automatic && pending != null)) return;
+        bool applying = pending != null && updater != null;
+        checking = true;
+        nextUpdateCheck = DateTime.UtcNow.AddHours(6);
         try
         {
-            setupRunning = true;
-            if (pending != null && updater != null)
+            if (applying)
             {
-                info = "Preparing update…"; Rebuild();
-                await updater.DownloadUpdatesAsync(pending);
-                closeToTray = false;
-                updater.ApplyUpdatesAndRestart(pending.TargetFullRelease);
+                setupRunning = true;
+                info = "Downloading from GitHub…"; Rebuild();
+                await updater!.DownloadUpdatesAsync(pending!);
+                if (disposed) return;
+                updater.ApplyUpdatesAndRestart(pending!.TargetFullRelease);
                 return;
             }
-            info = "Checking GitHub Releases…"; Rebuild();
-            updater = new UpdateManager(new GithubSource("https://github.com/attixray/stability-checker", null, false));
-            if (!updater.IsInstalled) { info = "Updates require the installed Windows app."; return; }
+            if (!automatic) { info = "Checking GitHub Releases…"; Rebuild(); }
+            updater = new UpdateManager(new GithubSource(ReleasesRepo, null, false));
+            if (!updater.IsInstalled)
+            {
+                if (!automatic) info = "Updates require the installed Windows app.";
+                return;
+            }
             pending = await updater.CheckForUpdatesAsync();
-            info = pending == null ? "You are up to date." : $"Version {pending.TargetFullRelease.Version} available. Apply and restart?";
+            if (pending != null) info = $"Version {pending.TargetFullRelease.Version} available. Apply and restart?";
+            else if (!automatic) info = "You are up to date.";
         }
-        catch { info = "Update failed. Check your connection and try again."; pending = null; }
-        finally { setupRunning = false; Rebuild(); }
+        catch
+        {
+            if (!automatic) info = "Update failed. Check your connection and try again.";
+            pending = null;
+            nextUpdateCheck = DateTime.UtcNow.AddMinutes(30);
+        }
+        finally
+        {
+            checking = false;
+            if (applying) setupRunning = false;
+            if (!disposed && (!automatic || pending != null || panel == "settings")) Rebuild();
+        }
     }
+
     Border Settings()
     {
         Control option(string name, string help, Control editor) =>
@@ -225,8 +249,8 @@ sealed partial class Dashboard
             Rule().Pad(20, 4), option(driver == null ? "PawnIO driver" : "PawnIO " + driver,
                 driver == null ? "Downloads the signed installer from GitHub." :
                 store.External ? "The background recorder owns sensor permissions." : "Read CPU and board sensors for this session.", driverAction),
-            Rule().Pad(20), option("Updates", "Check GitHub Releases for a newer version.",
-                UI.Button("history", pending == null ? "Check for updates" : "Apply & restart", async () => await CheckUpdates())),
+            Rule().Pad(20), option("Updates", "Checks GitHub on startup and every 6 hours.",
+                UI.Button("history", checking ? (pending == null ? "Checking…" : "Downloading…") : pending == null ? "Check for updates" : "Apply & restart", async () => await CheckUpdates())),
             Rule(), Col("*,Auto", Text(info == "" ? "All readings and preferences stay on this PC." : info, 12, Sub), UI.Button("check", "Done", () => { info = ""; Toggle("settings"); }, true)).Pad(20, 12));
         var dialog = Box(content, Card, 12, Line); dialog.Width = 610; return dialog;
     }

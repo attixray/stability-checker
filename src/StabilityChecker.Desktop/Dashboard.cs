@@ -40,10 +40,15 @@ sealed partial class Dashboard : Window
         SystemDecorations = SystemDecorations.None; CanResize = true;
         KeyDown += (_, e) =>
         {
+            if (Navigate(e.Key, e.KeyModifiers)) { e.Handled = true; return; }
             if (e.Key == Key.Escape) { panel = ""; pinned = null; Rebuild(); e.Handled = true; }
             if (e.Key == Key.Space && e.KeyModifiers == KeyModifiers.Control) { Pause(); e.Handled = true; }
         };
-        timer.Tick += (_, _) => Refresh();
+        timer.Tick += (_, _) =>
+        {
+            Refresh();
+            if (DateTime.UtcNow >= nextUpdateCheck && pending == null) _ = CheckUpdates(true);
+        };
         Opened += (_, _) => StartMonitoring();
         Closed += (_, _) => { disposed = true; timer.Stop(); tray?.Dispose(); store.Dispose(); };
         Rebuild();
@@ -83,8 +88,8 @@ sealed partial class Dashboard : Window
         finally { fetching = false; }
         if (disposed) return;
         if (notice != "" && DateTime.UtcNow >= noticeUntil) notice = "";
-        if (pinned.HasValue && pinned.Value < data.First) { pinned = null; Rebuild(); }
-        else if (oldStatus != Status || (first && current.Count > 0)) Rebuild();
+        if (pinned.HasValue && pinned.Value < data.First) pinned = data.Count == 0 ? null : data.First;
+        if (oldStatus != Status || (first && current.Count > 0)) Rebuild();
         else foreach (var update in updates) update();
         SetTray();
     }
@@ -103,7 +108,7 @@ sealed partial class Dashboard : Window
     void Pause() { paused = !paused; pinned = null; panel = ""; SetTray(); Rebuild(); if (!paused) Refresh(); }
     void SelectMetric(Signal s, int? anchor = null)
     {
-        page = View.Overview; selected = s; pinned = anchor; panel = "";
+        page = View.Overview; selected = s; pinned = anchor ?? pinned; panel = "";
         if (anchor.HasValue) minutes = 60;
         Rebuild();
     }
@@ -218,22 +223,24 @@ sealed partial class Dashboard : Window
     Control Footer()
     {
         var stateDot = Dot(StatusColor, 8);
-        Update(() => stateDot.Background = B(StatusColor));
-        var status = H(7, stateDot, Changing(() => Status, 12.5, Fg, 600), Rule(true).Pad(5),
-            Text(store.SourceName, 12, Sub), Text("·", 12, Quiet), Changing(() => data.DateLabel, 12, Sub),
-            Changing(() => data.Time(data.Now), 12, Sub));
+        Update(() => stateDot.Background = B(pinned.HasValue ? Ink : StatusColor));
+        var status = H(7, stateDot, Changing(() => pinned.HasValue ? "Inspecting" : Status, 12.5, Fg, 600), Rule(true).Pad(5),
+            Text(store.SourceName, 12, Sub), Text("·", 12, Quiet), Changing(() => data.DateAt(CursorSlot), 12, Sub),
+            Changing(() => data.Time(CursorSlot), 12, Sub));
         status.Tip(store.Database);
         var notes = Changing(() => notice != "" ? notice : problem != "" ? problem : (!store.External && MissingBoard ? "Check sensor access in Settings" : ""), 12, problem == "" ? Sub : Hot, 500).Middle();
         var tr = Tap(Box(H(7, UI.Icon("tray", 16), Text("Quick view", 12, Sub, 500)), radius: 5, pad: new(7, 5)), () => Toggle("tray"), "Show compact CPU readings");
         var min = Tap(Box(H(7, UI.Icon("down", 14), Text("Hide to tray", 12, Sub, 500)), radius: 5, pad: new(7, 5)), HideToTray, "Hide this window and keep Stability Checker in the notification area");
+        if (pending != null)
+            return Col("Auto,*,Auto", status, Tap(Box(Text("Update available", 12, Ink, 600), radius: 5, pad: new(8, 4)).Middle(), () => Toggle("settings")), H(8, tr, Rule(true), min)).Pad(18);
         return Col("Auto,*,Auto", status, notes, H(8, tr, Rule(true), min)).Pad(18);
     }
     Control Overview()
     {
         var cards = Col("*,12,*,12,*,12,*", MetricCard(Signal.Heat), new Border(), MetricCard(Signal.Power), new Border(), MetricCard(Signal.Gpu), new Border(), MetricCard(Signal.Fan));
         var graphRow = Col("2.14*,14,*", Chart(), new Border(), Activity());
-        var result = Row("120,14,*,14,0.85*", cards, new Border(), graphRow, new Border(), Table());
-        result.RowDefinitions[4].MaxHeight = 220;
+        var result = Row("120,10,*,8,44,8,0.90*", cards, new Border(), graphRow, new Border(), Timeline(), new Border(), Table());
+        result.RowDefinitions[6].MaxHeight = 212;
         result.Margin = new(18, 6, 18, 0); return result;
     }
     Control MetricCard(Signal s)
@@ -241,7 +248,7 @@ sealed partial class Dashboard : Window
         var m = Samples.Definitions[s];
         string color = s == Signal.Heat ? Ink : Tone(m.Color);
         bool active = s == selected;
-        var currentNumber = Changing(() => m.Number(data.Get(s, data.Now)), 30, Fg, 600);
+        var currentNumber = Changing(() => m.Number(data.Get(s, CursorSlot)), 30, Fg, 600);
         var unit = Text(m.Unit, 15, Sub, 500); unit.Margin = new(0, 8, 0, 0);
         var spark = new TracePlot(data, s, spark: true) { Height = 39, VerticalAlignment = VerticalAlignment.Center };
         Update(spark.InvalidateVisual);
@@ -274,17 +281,17 @@ sealed partial class Dashboard : Window
         return border;
     }
     Control RangePicker() => Segments(["5 min", "15 min", "60 min"], minutes == 5 ? 0 : minutes == 15 ? 1 : 2,
-        i => { minutes = new[] { 5, 15, 60 }[i]; pinned = null; Rebuild(); });
+        i => { minutes = new[] { 5, 15, 60 }[i]; Rebuild(); });
     Control Chart()
     {
         var m = Samples.Definitions[selected];
-        var plot = new TracePlot(data, selected, minutes, false, pinned); Update(plot.InvalidateVisual);
+        var plot = new TracePlot(data, selected, minutes, false, () => pinned, Seek); Update(plot.InvalidateVisual);
         var header = H(9, UI.Icon("pulse", 20, selected == Signal.Heat ? Ink : Tone(m.Color)), Text(m.Name, 16, Fg, 600));
         if (Samples.Estimated(selected))
             header.Children.Add(Box(Text("EST", 10, Sub, 600), Hover, 4, Line, new(5, 1)).Tip("Estimated voltage from a board sensor"));
         var head = Col("*,Auto", header, RangePicker()).Pad(17);
-        var stat = data.StatsFor(selected, minutes);
-        Update(() => stat = data.StatsFor(selected, minutes));
+        var stat = data.ChartStats(selected, minutes, pinned);
+        Update(() => stat = data.ChartStats(selected, minutes, pinned));
         Control ChartExtreme(bool min)
         {
             var color = min ? MinColor : MaxColor;
@@ -294,9 +301,9 @@ sealed partial class Dashboard : Window
         }
         var summary = H(12, ChartExtreme(true), ChartExtreme(false),
             H(5, Text("Avg", 12, Quiet), Changing(() => m.Format(stat.Mean), 12, Fg, 600)));
-        var key = H(7, Box(fill: Tint("#F7B54D", 105), radius: 1).Middle(), Changing(() => string.Format("{0} missing", data.Length(minutes) - stat.Count), 12, Sub));
+        var key = H(7, Box(fill: Tint("#F7B54D", 105), radius: 1).Middle(), Changing(() => string.Format("{0} missing", data.Viewport(minutes, pinned).Count - stat.Count), 12, Sub));
         key.Children[0].Width = 9; key.Children[0].Height = 11;
-        Update(() => key.IsVisible = stat.Count < data.Length(minutes));
+        Update(() => key.IsVisible = stat.Count < data.Viewport(minutes, pinned).Count);
         var foot = Col("*,Auto", summary, key).Pad(18);
         return Box(Row("50,*,1,38", head, plot.Pad(7), Rule(), foot), Card, 9, Line);
     }
@@ -323,7 +330,7 @@ sealed partial class Dashboard : Window
         Incident[]? shown = null;
         Update(() =>
         {
-            var rows = data.Events().Take(all ? int.MaxValue : 4).ToArray();
+            var rows = data.Events().Take(all ? int.MaxValue : 3).ToArray();
             if (shown != null && rows.SequenceEqual(shown)) return;
             shown = rows;
             if (rows.Length == 0) { host.Child = Text("No events in this session", 13, Sub).Middle(); return; }
@@ -333,7 +340,7 @@ sealed partial class Dashboard : Window
                 parts.Add(Rule().Pad(15)); parts.Add(EventLine(item, all));
                 shape += all ? "1,58," : "1,*,";
             }
-            if (!all) for (int j = rows.Length; j < 4; j++) { shape += "*,"; parts.Add(new Border()); }
+            if (!all) for (int j = rows.Length; j < 3; j++) { shape += "*,"; parts.Add(new Border()); }
             host.Child = Row(shape.TrimEnd(','), parts.ToArray());
         });
         return host;
@@ -350,7 +357,7 @@ sealed partial class Dashboard : Window
         var top = Col("*,Auto", H(9, UI.Icon("table", 18, Ink), Text("Sensor readings", 16, Fg, 600)),
             Segments(["Voltages", "Cooling", "Processors"], group, i => { group = i; Rebuild(); })).Pad(16);
         const string cols = "2.1*,1.6*,1*,1*,2.05*,2.05*";
-        Control header = Col(cols, Text("Sensor", 12, Sub), Text("Last 60 min", 12, Sub), Text(data.Prior ? "Last" : "Current", 12, Sub).Right(),
+        Control header = Col(cols, Text("Sensor", 12, Sub), Text("Last 60 min", 12, Sub), Changing(() => pinned.HasValue ? "Selected" : data.Prior ? "Last" : "Current", 12, Sub).Right(),
             Text("Average", 12, Sub).Right(), ExtremeHeader(true, true), ExtremeHeader(false, true)).Pad(18);
         var items = new List<Control> { top, Box(header, Light ? "#F1F4F7" : "#191C20") };
         var specs = "48,27";
@@ -361,7 +368,7 @@ sealed partial class Dashboard : Window
             Update(spark.InvalidateVisual);
             var label = H(8, Dot(color, 7), Text(m.Name, 13, Fg, 500));
             if (Samples.Estimated(s)) label.Children.Add(Box(Text("EST", 9.5, Sub, 600), Hover, 4, Line, new(5, 1)).Tip("Estimated from a board sensor. Not a calibrated PSU measurement."));
-            var cells = Col(cols, label, spark, Changing(() => m.Format(data.Get(s, data.Now)), 13, Fg, 600).Right(),
+            var cells = Col(cols, label, spark, Changing(() => m.Format(data.Get(s, CursorSlot)), 13, Fg, 600).Right(),
                 Changing(() => m.Format(data.Window(s).Stats.Mean), 13, Sub).Right(),
                 ExtremeCell(s, () => data.Window(s).Stats, true, 60, true),
                 ExtremeCell(s, () => data.Window(s).Stats, false, 60, true));

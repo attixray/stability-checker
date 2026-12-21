@@ -15,6 +15,16 @@ Stability Checker records the last hour of Windows hardware readings so you can 
 3. Turn on **Start at sign-in** and leave **When closing → Hide to tray** selected. The dashboard starts in the notification area after you sign in. Click its icon to reopen it. The built-in recorder runs while the app is open or in the tray. Enable elevated sensor access again after restarting the app if needed.
 4. After a reboot, open **Current session → Before restart**. This view becomes available once a recording exists from the previous boot. It can contain readings from a normal shutdown or an unexpected restart.
 
+## Rewind the timeline
+
+Drag the **Timeline** handle below the chart or click a point on the graph. The cards and the **Selected** column show the readings for that second. Switch sensors to compare them at the same time. The 5- and 15-minute charts follow the selection, while the cards and table keep their one-hour ranges.
+
+- Use the arrow buttons, **Left / Right** or the mouse wheel over the timeline to step one second. Hold **Shift** to move by a minute with the keyboard or wheel.
+- Press **Home** for the first retained sample and **End** for the latest sample in the selected session.
+- Select **Live** to leave history and return to the current session. Recording continues while you inspect earlier readings.
+
+![Before restart with the timeline on a selected second and a five-minute voltage chart](docs/images/timeline.png)
+
 ## Investigate a reading
 
 In **Min & Max**, select **5 min**, **15 min** or **60 min**. Blue dots mark the lowest reading and red dots mark the highest. Select a value or its timestamp to locate the first occurrence on the chart. Missing measurements appear as gaps and are excluded from calculations.
@@ -50,7 +60,7 @@ The built-in recorder samples approximately once per second. It keeps up to an h
 
 If you already use a compatible background recorder, **Settings → Data source → Choose file** opens its SQLite database read-only. **Auto** restores discovery. When the status bar shows **Background recorder**, that process manages recording, permissions and retention separately.
 
-Choose **Settings → Updates → Check for updates** to check GitHub Releases. If a newer version is available, choose **Apply & restart** to download it and restart the app. Monitoring works offline. Update checks and the optional driver download require internet access.
+The installed app checks GitHub Releases shortly after launch and every six hours. Choose **Settings → Updates → Check for updates** for a manual check. If a newer version is available, choose **Apply & restart** to download it and restart the app. Monitoring works offline. Update checks and the optional driver download require internet access.
 
 ## Build from source
 
@@ -66,7 +76,7 @@ dotnet run --project src/StabilityChecker.Desktop -c Release --no-build
 To run the checks and build the self-contained Windows installer and update feed, use a fresh version number for each release.
 
 ```powershell
-./scripts/Pack.ps1 -Version 1.0.2
+./scripts/Pack.ps1 -Version 1.0.3
 ```
 
 Publish the three files from `artifacts/releases/<version>/` together in the same GitHub release. Users only need the setup EXE. Velopack reads `releases.win.json` and downloads the matching full `.nupkg` for in-app updates.

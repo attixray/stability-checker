@@ -7,15 +7,25 @@ sealed class TracePlot : Control
     readonly Signal signal;
     readonly bool mini;
     readonly int count;
-    readonly int? pinned;
+    readonly Func<int?>? focus;
     Point? hover;
-    public TracePlot(Samples source, Signal channel, int minutes = 60, bool spark = false, int? focus = null)
+    public TracePlot(Samples source, Signal channel, int minutes = 60, bool spark = false, Func<int?>? focus = null, Action<int>? seek = null)
     {
-        data = source; signal = channel; count = minutes * 60; mini = spark; pinned = focus;
+        data = source; signal = channel; count = minutes * 60; mini = spark; this.focus = focus;
         IsHitTestVisible = !mini; ClipToBounds = true;
         if (!mini)
         {
             Cursor = new Cursor(StandardCursorType.Cross);
+            PointerPressed += (_, e) =>
+            {
+                if (seek == null || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+                var (_, n, end) = data.Viewport(count / 60, focus?.Invoke());
+                if (n == 0) return;
+                double ratio = Math.Clamp((e.GetPosition(this).X - 51) / Math.Max(1, Bounds.Width - 73), 0, 1);
+                hover = null;
+                seek(end - n + 1 + (int)Math.Round(ratio * (n - 1)));
+                e.Handled = true;
+            };
             PointerMoved += (_, e) => { hover = e.GetPosition(this); InvalidateVisual(); };
             PointerExited += (_, _) => { hover = null; InvalidateVisual(); };
         }
@@ -28,7 +38,8 @@ sealed class TracePlot : Control
         var meta = Samples.Definitions[signal];
         var color = signal == Signal.Heat ? Ink : Tone(meta.Color);
         var series = data.Window(signal).Series;
-        int n = data.Length(count / 60), start = Samples.Span - n;
+        int? pinned = focus?.Invoke();
+        var (start, n, end) = data.Viewport(count / 60, pinned);
         var stats = Samples.Summary(series.AsSpan(start, n));
         if (stats.Count == 0 || n < 2)
         {
@@ -49,7 +60,7 @@ sealed class TracePlot : Control
         if (bottom < top || right < left) return;
         double X(int i) => left + (right - left) * i / (n - 1);
         double Y(double v) => bottom - (bottom - top) * (v - low) / (high - low);
-        int TimeAt(int i) => data.Now - n + 1 + i;
+        int TimeAt(int i) => end - n + 1 + i;
         void DrawText(string text, double x, double y, string ink, double size = 11.5, double align = 0)
         {
             var f = Label(text, ink, size);
@@ -123,11 +134,11 @@ sealed class TracePlot : Control
                 foreach (int idx in new[] { dipIdx, peakIdx }.Distinct().Order())
                     if (idx >= begin && idx < i) samples.Add(new(X(idx), Y(series[start + idx])));
                 if (i == n && peakIdx != n - 1 && dipIdx != n - 1)
-                    samples.Add(new(X(n - 1), Y(series[^1])));
+                    samples.Add(new(X(n - 1), Y(series[start + n - 1])));
             }
             else
             {
-                double v = i == n && !mini ? series[^1] : sum / (i - begin);
+                double v = i == n && !mini ? series[start + n - 1] : sum / (i - begin);
                 samples.Add(new(X(i == n ? n - 1 : (begin + i - 1) / 2), Y(v)));
             }
         }

@@ -192,6 +192,21 @@ sealed partial class Dashboard
         page = View.Events; Render("events");
         page = View.Overview; panel = "settings"; Render("settings");
         panel = ""; data = previous; Render("before");
+        if (previous.Count > 1)
+        {
+            minutes = 5;
+            if (!Navigate(Key.Home, KeyModifiers.None) || CursorSlot != previous.First) throw new Exception("Home");
+            Navigate(Key.Right, KeyModifiers.None);
+            if (CursorSlot != previous.First + 1) throw new Exception("Step");
+            Navigate(Key.End, KeyModifiers.None);
+            if (CursorSlot != previous.Now || pinned.HasValue) throw new Exception("End");
+            Seek(Math.Max(previous.First, previous.Now - 27));
+            Render("timeline", 960, 708);
+            log.Add($"Timeline: {previous.Time(previous.First)} to {previous.Time(previous.Now)}; selected {previous.Time(CursorSlot)}; CPU {previous.Get(Signal.Heat, CursorSlot)} C; power {previous.Get(Signal.Power, CursorSlot)} W");
+            GoLive();
+            if (data != current || pinned.HasValue) throw new Exception("Live");
+            minutes = 60;
+        }
         data = current; Light = true; Render("compact", 960, 708);
         InitTray();
         if (tray == null || !tray.IsVisible) throw new Exception("Tray did not start");

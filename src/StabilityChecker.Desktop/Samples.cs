@@ -50,7 +50,8 @@ sealed class Samples(bool prior)
     public int Count => rows.Count;
     public long Boot { get; private set; } = -1;
     public long LastMs => Count == 0 ? 0 : rows[^1].Ms;
-    public string DateLabel => Count == 0 ? "No samples" : rows[^1].Stamp.ToString("MMM d, yyyy", CultureInfo.InvariantCulture);
+    public string DateLabel => DateAt(Now);
+    public string DateAt(int slot) => slot < First || slot > Now ? "No samples" : rows[slot - First].Stamp.ToString("MMM d, yyyy", CultureInfo.InvariantCulture);
     public string Time(int slot, bool seconds = true) => slot < First || slot > Now ? "—" :
         rows[slot - First].Stamp.ToString(seconds ? "HH:mm:ss" : "HH:mm", CultureInfo.InvariantCulture);
     public double Get(Signal s, int slot) => slot < First || slot > Now ? double.NaN : rows[slot - First].Values[(int)s];
@@ -61,6 +62,38 @@ sealed class Samples(bool prior)
         int a = 0, b = Count;
         while (a < b) { int mid = (a + b) / 2; if (rows[mid].Ms <= cutoff) a = mid + 1; else b = mid; }
         return Count - a;
+    }
+    public int SlotAt(double fraction) => Count <= 1 ? Now :
+        First + (int)Math.Round(Math.Clamp(fraction, 0, 1) * (Count - 1));
+
+    // Keep the entire zoom interval visible even at the first and last sample.
+    public (int Start, int Count, int End) Viewport(int minutes, int? cursor)
+    {
+        int n = Length(minutes);
+        if (cursor == null || n == Count || Count < 2) return (Span - n, n, Now);
+        int middle = Math.Clamp(cursor.Value, First, Now) - First;
+        long width = minutes * 60000L;
+        long left = Math.Clamp(rows[middle].Ms - width / 2, rows[0].Ms, LastMs - width + 1);
+        int LowerBound(long time)
+        {
+            int a = 0, b = Count;
+            while (a < b)
+            {
+                int i = (a + b) / 2;
+                if (rows[i].Ms < time) a = i + 1; else b = i;
+            }
+            return a;
+        }
+        int first = LowerBound(left), end = LowerBound(left + width);
+        return (Span - Count + first, end - first, First + end - 1);
+    }
+
+    public Stat ChartStats(Signal signal, int minutes, int? cursor)
+    {
+        var (start, count, end) = Viewport(minutes, cursor);
+        var stats = Summary(Window(signal).Series.AsSpan(start, count));
+        int offset = Now - end;
+        return stats.Count == 0 ? stats : stats with { MinAge = stats.MinAge + offset, MaxAge = stats.MaxAge + offset };
     }
     public void Replace(long boot, IEnumerable<Reading> input)
     {

@@ -59,6 +59,26 @@ test.Replace(11, Enumerable.Range(0, 3900).Select(n =>
 }));
 Assert(test.Count == 3600 && test.StatsFor(Signal.Heat, 60).Min == 300 && test.StatsFor(Signal.Heat, 15).Min == 3000 && test.StatsFor(Signal.Heat, 5).Min == 3600, "Window boundaries");
 Console.WriteLine("OK  Exact 5, 15 and 60 minute ranges");
+Assert(test.SlotAt(-1) == test.First && test.SlotAt(1.1) == test.Now, "Timeline bounds");
+foreach (int range in new[] {5, 15, 60})
+foreach (int slot in new[] {test.First, test.First + 1, test.SlotAt(.5), test.Now - 1, test.Now})
+{
+    var (index, length, last) = test.Viewport(range, slot);
+    int firstSlot = last - length + 1;
+    Assert(length == range * 60 && firstSlot <= slot && slot <= last, "Cursor remains in view");
+    var stats = test.ChartStats(Signal.Heat, range, slot);
+    Assert(stats.Min == test.Get(Signal.Heat, firstSlot) && stats.Max == test.Get(Signal.Heat, last), "Chart matches viewport");
+    Assert(test.MinTime(stats) == test.Time(firstSlot) && test.MaxTime(stats) == test.Time(last), "Absolute extrema times");
+    Assert(test.Window(Signal.Heat).Series[index] == stats.Min, "Viewport array offset");
+}
+var frozen = test.SlotAt(.5);
+var value = test.Get(Signal.Heat, frozen);
+var nextStamp = original.AddSeconds(3900);
+test.Append([new(nextStamp.ToUnixTimeMilliseconds(), nextStamp, new double[12])]);
+Assert(test.Get(Signal.Heat, frozen) == value, "Live append preserves selected second");
+var empty = new Samples(true);
+Assert(empty.Viewport(5, null).Count == 0 && empty.ChartStats(Signal.Power, 15, null).Count == 0, "Empty history");
+Console.WriteLine("OK  Timeline bounds, scrolling, live append, zoomed ranges and timestamps");
 if (args.Contains("--native"))
 {
     string local = Path.Combine(temp.Root, "local.sqlite");
