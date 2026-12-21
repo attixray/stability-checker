@@ -47,10 +47,39 @@ sealed record Settings(bool Light = false, string Accent = "#FF983F", bool Close
         {
             var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(file));
             if (s != null && s.Accent is "#FF983F" or "#70B7FF" or "#53DBB0" or "#BB9BFF" or "#FB869A")
-                return s with { FileName = file };
+                return s with { FileName = file, Database = ValidDatabase(s.Database) };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
         return new() { FileName = file };
+    }
+
+    // A malformed path must not prevent startup or reset unrelated preferences.
+    // Keep valid paths even if the recorder has not created its file yet.
+    static string? ValidDatabase(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        try
+        {
+            var full = Path.GetFullPath(path);
+            if (Path.EndsInDirectorySeparator(full) || full.Length <= Path.GetPathRoot(full)!.Length) return null;
+            // GetFullPath normalizes relative segments but accepts wildcards and
+            // reserved Windows devices, even with a file extension.
+            var parts = full.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) ? full[8..]
+                : full.StartsWith(@"\\", StringComparison.Ordinal) && !full.StartsWith(@"\\?\", StringComparison.Ordinal)
+                ? full[2..] : full[Path.GetPathRoot(full)!.Length..];
+            var invalid = Path.GetInvalidFileNameChars();
+            foreach (var name in parts.Split(Path.DirectorySeparatorChar))
+            {
+                if (name.Length is 0 or > 255 || name.IndexOfAny(invalid) >= 0 ||
+                    name.EndsWith('.') || name.EndsWith(' ')) return null;
+                string stem = name.Split('.', 2)[0].TrimEnd().ToUpperInvariant();
+                if (stem is "CON" or "NUL" or "PRN" or "AUX" or "CONIN$" or "CONOUT$" ||
+                    (stem.Length == 4 && (stem[..3] is "COM" or "LPT") && "123456789¹²³".Contains(stem[3])))
+                    return null;
+            }
+            return path;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
     }
 
     public bool Save()
@@ -86,7 +115,8 @@ sealed record Settings(bool Light = false, string Accent = "#FF983F", bool Close
                 string folder = shortcut.WorkingDirectory;
                 string args = shortcut.Arguments;
                 if (!Path.IsPathFullyQualified(folder) || !args.Contains("naplo.py", StringComparison.OrdinalIgnoreCase)) continue;
-                return Path.Combine(folder, "meres.sqlite");
+                var found = ValidDatabase(Path.Combine(folder, "meres.sqlite"));
+                if (found != null) return found;
             }
             catch (System.Runtime.InteropServices.COMException) { continue; }
         }
@@ -102,11 +132,16 @@ sealed class SensorStore : IDisposable
     readonly object gate = new();
     NativeRecorder? recorder;
     bool closed;
-    public SensorStore(string? database, bool readOnly = false)
+    public SensorStore(string? database, string? recordingFolder = null, bool readOnly = false)
     {
-        External = database != null || readOnly;
-        Database = Path.GetFullPath(database ?? Path.Combine(Settings.Folder, "sensors.sqlite"));
+        var local = Path.GetFullPath(Path.Combine(recordingFolder ?? Settings.Folder, "sensors.sqlite"));
+        var selected = database == null ? local : Path.GetFullPath(database);
+        // A saved selection can point back to our own file. Only that exact
+        // location may start a writer. Diagnostics always stay read-only.
+        External = readOnly || !string.Equals(selected, local, StringComparison.OrdinalIgnoreCase);
+        Database = External ? selected : local;
     }
+
     internal static SqliteConnection Open(string db, bool readOnly)
     {
         var b = new SqliteConnectionStringBuilder { DataSource = db, Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate, DefaultTimeout = 1, Pooling = false };
@@ -120,17 +155,29 @@ sealed class SensorStore : IDisposable
         }
         catch { c.Dispose(); throw; }
     }
+    // Pausing the dashboard stops reads, not collection.
+    internal void RecordOnly()
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(closed, this);
+            if (!External) Record();
+        }
+    }
+
+    void Record()
+    {
+        recorder ??= new NativeRecorder(Database);
+        recorder.Tick();
+    }
+
     // A read transaction gives both sessions a consistent boot boundary.
     public Batch Poll(long boot, long last, long prior)
     {
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(closed, this);
-            if (!External)
-            {
-                recorder ??= new NativeRecorder(Database);
-                recorder.Tick();
-            }
+            if (!External) Record();
             if (!File.Exists(Database)) throw new FileNotFoundException("Waiting for the recorder database.");
             using var db = Open(Database, true);
             using var tx = db.BeginTransaction(deferred: true);
@@ -147,21 +194,38 @@ sealed class SensorStore : IDisposable
             }
             if (b < 0) throw new InvalidDataException("No current boot recorded.");
             bool reset = b != boot;
-            if (!reset && last != 0)
-            {
-                cmd.CommandText = "SELECT MAX(t) FROM samples WHERE boot=$boot";
-                cmd.Parameters.AddWithValue("$boot", b);
-                reset = cmd.ExecuteScalar() is not long tail || last > tail;
-                cmd.Parameters.Clear();
-            }
-            var frames = Read(db, tx, b, reset ? 0 : last);
-            Reading[]? before = p == prior && !reset ? null : p < 0 ? [] : Read(db, tx, p, 0);
+            var tail = Latest(db, tx, b);
+            if (last > tail) reset = true;
+            var frames = Read(db, tx, b, reset ? 0 : last, tail);
+            Reading[]? before = p == prior && !reset ? null : p < 0 ? [] : Read(db, tx, p, 0, Latest(db, tx, p));
             tx.Commit();
             return new(b, frames, reset, p, before);
         }
     }
-    static Reading[] Read(SqliteConnection db, SqliteTransaction tx, long boot, long after)
+    static long Latest(SqliteConnection db, SqliteTransaction tx, long boot)
     {
+        using var q = db.CreateCommand(); q.Transaction = tx;
+        q.CommandText = "SELECT MAX(t) FROM samples WHERE boot=$boot";
+        q.Parameters.AddWithValue("$boot", boot);
+        return q.ExecuteScalar() is long t ? t : 0;
+    }
+
+    static Reading[] Read(SqliteConnection db, SqliteTransaction tx, long boot, long after, long tail)
+    {
+        // Bound by elapsed time before expanding gaps, independently for each boot.
+        if (tail <= after) return [];
+        long cutoff = tail - Samples.HourMs;
+        if (after < cutoff)
+        {
+            // At most one earlier row can establish a gap across the left edge.
+            // Never replay older history or bridge a break of an hour or more.
+            using var anchor = db.CreateCommand(); anchor.Transaction = tx;
+            anchor.CommandText = "SELECT MAX(t) FROM samples WHERE boot=$id AND t>$min AND t<=$cutoff";
+            anchor.Parameters.AddWithValue("$id", boot);
+            anchor.Parameters.AddWithValue("$min", Math.Max(after, cutoff - Samples.HourMs));
+            anchor.Parameters.AddWithValue("$cutoff", cutoff);
+            after = anchor.ExecuteScalar() is long t ? t - 1 : cutoff;
+        }
         using var q = db.CreateCommand(); q.Transaction = tx;
         q.CommandText = "SELECT t,stamp,data FROM samples WHERE boot=$id AND t>$t ORDER BY t DESC LIMIT 3600";
         q.Parameters.AddWithValue("$id", boot); q.Parameters.AddWithValue("$t", after);

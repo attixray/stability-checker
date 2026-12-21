@@ -66,7 +66,7 @@ Drag the **Timeline** handle below the chart or click a point on the graph. When
 
 ## Investigate a reading
 
-In **Min & Max**, select **5 min**, **15 min** or **60 min**. Blue dots mark the lowest reading and red dots mark the highest. Select a value or its timestamp to locate the first occurrence on the chart. Missing measurements appear as gaps and are excluded from calculations.
+In **Min & Max**, select **5 min**, **15 min** or **60 min**. Blue dots mark the lowest reading and red dots mark the highest. Select a value or its timestamp to locate the first occurrence on the chart. Missing measurements appear as gaps and are excluded from calculations. If the recorder retains a reading just before the one-hour window, the chart can show a gap that began before the window. That earlier reading stays out of the statistics and CSV export.
 
 ![Min and Max view with timestamps for the lowest and highest values across twelve sensors](docs/images/ranges.png)
 
@@ -97,7 +97,7 @@ Values marked **EST** are estimates. On the Gigabyte B760 DS3H DDR4 with an IT86
 
 The built-in recorder samples approximately once per second. It keeps up to an hour from the current boot and the last available hour from the preceding boot in `%LocalAppData%\StabilityChecker.Data\sensors.sqlite`. Settings and sensor data stay on the PC. Uninstalling the app leaves the recordings in place.
 
-If you already use a compatible background recorder, **Settings → Data source → Choose file** opens its SQLite database read-only. **Auto** restores discovery. When the status bar shows **Background recorder**, that process manages recording, permissions and retention separately.
+If you already use a compatible background recorder, **Settings → Data source → Choose file** opens its SQLite database read-only. Choosing the built-in database switches back to local recording. **Auto** restores discovery. When the status bar shows **Background recorder**, that process manages recording, permissions and retention separately.
 
 The app checks GitHub Releases only when you choose **Settings → Updates → Check for updates**. If a newer version is available, choose **Apply & restart** to download it and restart the app. Monitoring works offline. Update checks and the optional driver download require internet access.
 
@@ -115,7 +115,7 @@ dotnet run --project src/StabilityChecker.Desktop -c Release --no-build
 To run the checks and build the self-contained Windows installer and update feed, use a fresh version number for each release.
 
 ```powershell
-./scripts/Pack.ps1 -Version 1.0.11
+./scripts/Pack.ps1 -Version 1.0.12
 ```
 
 Publish the three files from `artifacts/releases/<version>/` together in the same GitHub release. Users only need the setup EXE. Velopack reads `releases.win.json` and downloads the matching full `.nupkg` for in-app updates.

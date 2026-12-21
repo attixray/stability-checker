@@ -48,8 +48,74 @@ using (var writer = SensorStore.Open(dbpath, false))
     Insert(writer, 3, 20000, 38);
     var after = source.Poll(first.Boot, live.LastMs, first.PriorBoot);
     Assert(after.Boot == 3 && after.Reset && after.Before?.Length == 5 && after.Frames.Length == 1, "Restart rollover");
+    // Each session has a different tail. Bound sparse history before gap expansion.
+    Insert(writer, 2, 11 - 3600, 9);
+    Insert(writer, 3, 20000 - 3600, 10);
+    Insert(writer, 3, 20000 - 3599, 20);
+    var bounded = source.Poll(-1, 0, -1);
+    var hour = new Samples(false); hour.Replace(bounded.Boot, bounded.Frames);
+    var priorHour = new Samples(true); priorHour.Replace(bounded.PriorBoot, bounded.Before!);
+    Assert(bounded.Before?.Length == 6 && bounded.Frames.Length == 3 &&
+        hour.Window(Signal.Heat).Stats.Min == 20 && priorHour.Window(Signal.Heat).Stats.Count == 4 &&
+        hour.Millisecond(hour.First) > bounded.Frames[^1].Ms - Samples.HourMs, "One anchor per boot outside stats");
+    var resumed = source.Poll(3, start, 2);
+    Assert(!resumed.Reset && resumed.Before == null && resumed.Frames.Length == 3, "Resume after long pause");
+    q.CommandText = "DELETE FROM samples WHERE boot=3"; q.ExecuteNonQuery();
+    var cleared = source.Poll(3, bounded.Frames[^1].Ms, 2);
+    Assert(cleared.Reset && cleared.Frames.Length == 0 && cleared.Before?.Length == 6, "Truncated current session");
     Console.WriteLine("OK  Two sessions, timestamp offsets, gaps, real zeros, WAL refresh, ties, CSV and boot rollover");
 }
+// The same sparse recording must look identical live and after reopening.
+using (var writer = SensorStore.Open(dbpath, false))
+using (var source = new SensorStore(dbpath))
+{
+    var live = new Samples(false);
+    const int origin = 30000;
+    foreach (var second in new[] { -12000, -7000, 0, 2400, 4200 })
+    {
+        Insert(writer, 3, origin + second, second == 0 ? 111 : 42);
+        var step = source.Poll(live.Boot, live.LastMs, 2);
+        if (step.Reset) live.Replace(step.Boot, step.Frames);
+        else live.Append(step.Frames);
+    }
+    void VerifyHour(Samples data)
+    {
+        Assert(data.Count == 3600 && data.Millisecond(data.First) == start + (origin + 601) * 1000L,
+            "The first in-range gap starts one second after the cutoff");
+        Assert(data.Events().Count(e => e.Title == "Temperature gap") == 2 &&
+            data.Events().Where(e => e.Title == "Temperature gap").All(e => e.Detail == "1,799 missing samples"),
+            "Keep both gaps when the first crosses the cutoff");
+        Assert(data.Window(Signal.Heat).Stats is { Count: 2, Max: 42 } && data.Export().Trim().Split('\n').Length == 3,
+            "Never include the anchor or gap placeholders in statistics or exports");
+    }
+    VerifyHour(live);
+    var batch = source.Poll(-1, 0, -1);
+    Assert(batch.Frames.Length == 3, "Only one out-of-window anchor is fetched");
+    var reopened = new Samples(false); reopened.Replace(batch.Boot, batch.Frames);
+    VerifyHour(reopened);
+    Assert(reopened.Export() == live.Export(), "Consistent raw history after reopening");
+    var resumed = new Samples(false);
+    resumed.Append(source.Poll(3, start, 2).Frames);
+    VerifyHour(resumed);
+    using var q = writer.CreateCommand();
+    q.CommandText = "UPDATE boots SET boot=boot+1"; q.ExecuteNonQuery();
+    Insert(writer, 4, origin + 10000, 50);
+    var rollover = source.Poll(3, live.LastMs, 2);
+    var prior = new Samples(true); prior.Replace(rollover.PriorBoot, rollover.Before!);
+    VerifyHour(prior);
+    Insert(writer, 4, origin + 13600, 55);
+    var one = source.Poll(-1, 0, -1);
+    reopened.Replace(one.Boot, one.Frames);
+    Assert(reopened.Count == 1 && reopened.Get(Signal.Heat, reopened.Now) == 55, "No synthetic hour after long downtime");
+    Console.WriteLine("OK  Matching gap history live, reopened, resumed and before restart");
+}
+double[] spikes = [1234, 45, 100, 30, 45, 45, 31, 99, 45, 44, double.NaN, 80, double.NaN, 42, 42, 42, -1];
+var segments = Samples.LineSegments(spikes, 1, spikes.Length - 2, 4).ToArray();
+Assert(segments.Length == 3 && segments[0].SequenceEqual(new[] { 0, 1, 2, 5, 6, 8 }) &&
+    segments[1].SequenceEqual(new[] { 10 }) && segments[2].SequenceEqual(new[] { 12, 14 }),
+    "Line preserves local spikes, dips, run endpoints and isolated readings in order");
+Assert(!Samples.LineSegments([double.NaN, double.NaN], 0, 2, 1).Any(), "No line through missing data");
+Console.WriteLine("OK  Line reduction across gaps and local extrema");
 var test = new Samples(false);
 var original = DateTimeOffset.Now.AddMinutes(-65);
 test.Replace(11, Enumerable.Range(0, 3900).Select(n =>
@@ -200,20 +266,55 @@ new ChartPreferences(["old", "GPU_C", "GPU_C", "CPU_load_pct"]).Restore(restored
 Assert(restored.Channels.SequenceEqual(new[]{ Signal.Gpu, Signal.Load }), "Unknown or duplicate sensor keys");
 var fallback = new ChartPreferences(["unknown"], true, "unknown", -1).Restore(restored);
 Assert(fallback == (CandleBody.Median, CandleBody.Median, 60) && restored.Channels.SequenceEqual(new[]{Signal.Heat}), "Unknown settings fallback");
+foreach (var badPath in new[] { "", "   ", "bad\0path", "bad?.sqlite", "bad<path.sqlite", "bad|path.sqlite",
+    "NUL.sqlite", "aux.data", "COM1.sqlite", @"C:\bad*\sensors.sqlite", @"C:\folder\", @"C:\data\bad:name.db" })
+{
+    File.WriteAllText(settingsPath, JsonSerializer.Serialize(legacy with { Database = badPath,
+        Chart = new ChartPreferences(["CPU_load_pct"], true) }));
+    var safe = Settings.Load(settingsPath);
+    Assert(safe.Database == null && safe.Light && !safe.CloseToTray && safe.Chart?.Candles == true,
+        "Ignore malformed database path without losing other preferences");
+}
+var missing = Path.Combine(temp.Root, "not created yet", "sensors.sqlite");
+foreach (var path in new[] { missing, @"\\server\share\more data\sensor.sqlite", "COM10.sqlite" })
+{
+    Assert((legacy with { Database = path }).Save() && Settings.Load(settingsPath).Database == path,
+        "Keep valid locations even before the external recorder creates its database");
+}
+var alias = Path.Combine(temp.Root, ".", "SENSORS.SQLITE");
+Assert((legacy with { Database = alias }).Save(), "Save legacy built-in file choice");
+using (var restoredStore = new SensorStore(Settings.Load(settingsPath).Database, temp.Root))
+using (var selected = new SensorStore(alias, temp.Root))
+using (var external = new SensorStore(missing, temp.Root))
+using (var diagnostic = new SensorStore(alias, temp.Root, readOnly: true))
+{
+    Assert(!restoredStore.External && !selected.External && selected.Database == Path.Combine(temp.Root, "sensors.sqlite"),
+        "Restore the built-in writer at startup and when switching from an external file");
+    Assert(external.External && diagnostic.External, "Other folders and diagnostic connections stay read-only");
+}
+Console.WriteLine("OK  Saved own database, explicit source switches, diagnostics and valid missing paths");
 File.WriteAllText(settingsPath, "{");
 Assert(Settings.Load(settingsPath).Chart == null, "Invalid JSON fallback");
 Console.WriteLine("OK  First run, legacy settings, layer order, chart modes, preferred candles, ranges and invalid files");
 if (args.Contains("--native"))
 {
-    string local = Path.Combine(temp.Root, "local.sqlite");
-    using (var capture = new NativeRecorder(local))
-    {
-        capture.Tick(); Thread.Sleep(1100); capture.Tick();
-        using var store = new SensorStore(local);
-        var r = store.Poll(-1, 0, -1);
-        Assert(r.Frames.Length == 2 && r.Frames[^1].Values.Any(double.IsFinite), "Local recorder readings");
-        Console.WriteLine("OK  Isolated local recorder, available channels: " + string.Join(", ", Samples.Keys.Where((_, i) => double.IsFinite(r.Frames[^1].Values[i]))));
-    }
+    Assert((legacy with { Database = alias }).Save(), "Restore an explicit built-in database path");
+    using var capture = new SensorStore(Settings.Load(settingsPath).Database, recordingFolder: temp.Root);
+    Assert(Path.GetDirectoryName(capture.Database) == temp.Root, "Use isolated recording directory");
+    var initial = capture.Poll(-1, 0, -1);
+    var firstMs = initial.Frames.Single().Ms;
+    Thread.Sleep(1100);
+    capture.RecordOnly();
+    using var reader = new SensorStore(capture.Database, temp.Root, readOnly: true);
+    var paused = reader.Poll(initial.Boot, firstMs, initial.PriorBoot);
+    Assert(paused.Frames.Length == 1 && paused.Frames[0].Values.Any(double.IsFinite),
+        "Paused view continues recording without refreshing the dashboard");
+    Thread.Sleep(1100);
+    var resumed = capture.Poll(initial.Boot, firstMs, initial.PriorBoot);
+    Assert(resumed.Frames.Length == 2 && resumed.Frames[0].Ms == paused.Frames[0].Ms &&
+        resumed.Frames[1].Ms > paused.Frames[0].Ms, "Resume catches up without skipping or duplicating samples");
+    Console.WriteLine("OK  Isolated built-in recorder, pause and resume, available channels: " +
+        string.Join(", ", Samples.Keys.Where((_, i) => double.IsFinite(resumed.Frames[^1].Values[i]))));
 }
 sealed class PrivateStore : IDisposable
 {

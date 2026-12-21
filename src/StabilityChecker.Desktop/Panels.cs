@@ -141,8 +141,16 @@ sealed partial class Dashboard
         try
         {
             var found = auto ? Prefs.Discover() : path;
-            if (found == null && !store.External) { customFile = null; Remember(); return; }
             var next = new SensorStore(found);
+            if (!next.External && !store.External)
+            {
+                next.Dispose();
+                customFile = path;
+                Remember();
+                info = "The built-in recorder is already active.";
+                Rebuild();
+                return;
+            }
             if (next.External)
             {
                 try { await Task.Run(() => next.Poll(-1, 0, -1)); }

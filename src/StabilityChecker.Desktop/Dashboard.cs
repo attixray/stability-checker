@@ -43,11 +43,17 @@ sealed partial class Dashboard : Window
         FontFamily = new FontFamily("Segoe UI");
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         SystemDecorations = SystemDecorations.None; CanResize = true;
+        // Handle the global shortcut before a focused button consumes Space.
+        AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (e.Key != Key.Space || e.KeyModifiers != KeyModifiers.Control) return;
+            e.Handled = true;
+            Pause();
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         KeyDown += (_, e) =>
         {
             if (Navigate(e.Key, e.KeyModifiers)) { e.Handled = true; return; }
             if (e.Key == Key.Escape) { panel = ""; pinned = null; Rebuild(); e.Handled = true; }
-            if (e.Key == Key.Space && e.KeyModifiers == KeyModifiers.Control) { Pause(); e.Handled = true; }
         };
         timer.Tick += (_, _) => Refresh();
         Opened += (_, _) => StartMonitoring();
@@ -82,7 +88,11 @@ sealed partial class Dashboard : Window
         try
         {
             var b = current.Boot; var t = current.LastMs; var p = previous.Boot;
-            if (!paused || !active.External)
+            if (paused)
+            {
+                if (!active.External) await Task.Run(active.RecordOnly);
+            }
+            else
             {
                 var batch = await Task.Run(() => active.Poll(b, t, p));
                 if (disposed || active != store) return;

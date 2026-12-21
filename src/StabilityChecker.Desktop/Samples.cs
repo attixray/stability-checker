@@ -15,6 +15,7 @@ sealed class Samples(bool prior)
 {
     public readonly bool Prior = prior;
     public const int Span = 3600;
+    internal const long HourMs = Span * 1000L;
     public static readonly Dictionary<Signal, Metric> Definitions = new()
     {
         [Signal.Heat] = new("CPU temperature", "°C", "cpu", "#FF983F", 20, 110),
@@ -102,18 +103,22 @@ sealed class Samples(bool prior)
     }
     public void Append(IEnumerable<Reading> input)
     {
+        // Store batches are chronological. A leading row before the window
+        // anchors the missing seconds, but does not belong in stats or exports.
+        long cutoff = input is IReadOnlyList<Reading> { Count: > 0 } batch ? batch[^1].Ms - HourMs : 0;
         foreach (var frame in input)
         {
             if (frame.Ms <= LastMs) continue;
             if (Count > 0)
             {
                 long gap = frame.Ms - LastMs;
-                if (gap >= 3600000) { rows.Clear(); Now += Span; }
+                if (gap >= HourMs) { rows.Clear(); Now += Span; }
                 else if (gap >= 1600)
                 {
                     var last = rows[^1];
                     int seconds = (int)Math.Round(gap / 1000d);
-                    for (int i = 1; i < seconds; i++)
+                    int first = last.Ms > cutoff ? 1 : (int)((cutoff - last.Ms) / 1000L + 1);
+                    for (int i = first; i < seconds; i++)
                     {
                         rows.Add(new(last.Ms + 1000L * i, last.Stamp.AddSeconds(i), MissingValues, true));
                         Now++;
@@ -123,7 +128,7 @@ sealed class Samples(bool prior)
             rows.Add(frame); Now++; cache.Clear();
         }
         int expired = Math.Max(0, Count - Span);
-        while (expired < Count && rows[expired].Ms <= LastMs - 3600000) expired++;
+        while (expired < Count && rows[expired].Ms <= LastMs - HourMs) expired++;
         if (expired > 0) rows.RemoveRange(0, expired);
     }
     public (double[] Series, Stat Stats) Window(Signal s)
@@ -134,6 +139,35 @@ sealed class Samples(bool prior)
         for (int i = 0; i < Count; i++) a[Span - Count + i] = rows[i].Values[(int)s];
         return cache[s] = (a, Summary(a));
     }
+    // Return viewport-relative indices. Keep each continuous run separate, with
+    // both endpoints and the low and high of every bucket in sampling order.
+    internal static IEnumerable<List<int>> LineSegments(double[] values, int start, int count, int chunk)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(chunk, 1);
+        int i = 0;
+        bool Valid(int index) => index < count && double.IsFinite(values[start + index]);
+        while (i < count)
+        {
+            if (!Valid(i)) { i++; continue; }
+            var segment = new List<int> { i };
+            while (Valid(i))
+            {
+                int min = i, max = i, stop = Math.Min(count, i + chunk);
+                while (i < stop && Valid(i))
+                {
+                    if (values[start + i] < values[start + min]) min = i;
+                    if (values[start + i] > values[start + max]) max = i;
+                    i++;
+                }
+                int first = Math.Min(min, max);
+                if (segment[^1] != first) segment.Add(first);
+                if (min != max) segment.Add(Math.Max(min, max));
+            }
+            if (segment[^1] != i - 1) segment.Add(i - 1);
+            yield return segment;
+        }
+    }
+
     // Keep the first occurrence of either tied extreme. Gaps still occupy time slots.
     public static Stat Summary(ReadOnlySpan<double> vals)
     {

@@ -153,13 +153,13 @@ sealed class ComparisonPlot : Control
             var msg = Label(text, Sub, 13);
             dc.DrawText(msg, new((Bounds.Width - msg.Width) / 2, (bottom - msg.Height) / 2));
         }
-        if (count < 2) { Empty("Waiting for readings"); return; }
+        if (count == 0) { Empty("Waiting for readings"); return; }
         int first = end - count + 1;
-        double X(int i) => Inset + width * i / (count - 1);
+        double X(int i) => count == 1 ? Bounds.Width / 2 : Inset + width * i / (count - 1);
         int ticks = Math.Min(6, count - 1);
         for (int j = 0; j <= ticks; j++)
         {
-            int i = j * (count - 1) / ticks;
+            int i = ticks == 0 ? 0 : j * (count - 1) / ticks;
             double x = X(i);
             var label = Label(data.Time(first + i), Sub, 11.5);
             dc.DrawLine(new Pen(B(Line)), new(x, top), new(x, bottom));
@@ -212,32 +212,24 @@ sealed class ComparisonPlot : Control
             var line = new StreamGeometry(); var area = new StreamGeometry();
             using var stroke = line.Open();
             using var fill = area.Open();
-            int i = 0;
-            while (i < count)
+            foreach (var segment in Samples.LineSegments(series, start, count, chunk))
             {
-                if (!Valid(i)) { i++; continue; }
-                int begin = i;
-                stroke.BeginFigure(At(i), false);
-                fill.BeginFigure(new(X(i), bottom), true);
-                fill.LineTo(At(i));
-                void Add(int index) { var pt = At(index); stroke.LineTo(pt); fill.LineTo(pt); }
-                // Draw both local extremes in time order. Never bridge missing readings.
-                while (i < count && Valid(i))
+                var firstPoint = At(segment[0]);
+                if (segment.Count == 1)
                 {
-                    int min = i, max = i, stop = Math.Min(count, i + chunk);
-                    while (i < stop && Valid(i))
-                    {
-                        if (series[start + i] < series[start + min]) min = i;
-                        if (series[start + i] > series[start + max]) max = i;
-                        i++;
-                    }
-                    Add(Math.Min(min, max));
-                    if (min != max) Add(Math.Max(min, max));
+                    if (segment[0] != cursor) dots.Add(firstPoint);
+                    continue;
                 }
-                Add(i - 1);
-                if (i - begin == 1) dots.Add(At(begin));
+                stroke.BeginFigure(firstPoint, false);
+                fill.BeginFigure(new(firstPoint.X, bottom), true);
+                fill.LineTo(firstPoint);
+                for (int i = 1; i < segment.Count; i++)
+                {
+                    var point = At(segment[i]);
+                    stroke.LineTo(point); fill.LineTo(point);
+                }
                 stroke.EndFigure(false);
-                fill.LineTo(new(X(i - 1), bottom)); fill.EndFigure(true);
+                fill.LineTo(new(X(segment[^1]), bottom)); fill.EndFigure(true);
             }
             layers.Add((area, line, color, dots));
         }

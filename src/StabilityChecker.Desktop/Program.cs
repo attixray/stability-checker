@@ -128,7 +128,7 @@ sealed class App : Application
                 File.WriteAllText(Program.CheckPath!, "No external source found.");
                 lifetime.Shutdown(4); return;
             }
-            var window = new Dashboard(new SensorStore(database), prefs, check);
+            var window = new Dashboard(new SensorStore(database, readOnly: check || Program.Database != null), prefs, check);
             if (Program.StartComparison) window.CompareCpu();
             // The desktop lifetime automatically shows MainWindow on startup.
             // A sign-in launch must not show or focus a window, even briefly.

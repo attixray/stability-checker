@@ -42,11 +42,11 @@ sealed class TracePlot : Control
         int? pinned = focus?.Invoke();
         var (start, n, end) = data.Viewport(count / 60, pinned);
         var stats = Samples.Summary(series.AsSpan(start, n));
-        if (stats.Count == 0 || n < 2)
+        if (stats.Count == 0)
         {
             if (!mini)
             {
-                var message = Label(n < 2 ? "Waiting for readings" : "No readings for this sensor in this interval", Sub, 13);
+                var message = Label(n == 0 ? "Waiting for readings" : "No readings for this sensor in this interval", Sub, 13);
                 dc.DrawText(message, new Point((w - message.Width) / 2, (h - message.Height) / 2));
             }
             return;
@@ -58,8 +58,8 @@ sealed class TracePlot : Control
         if (high - low < .0001) { high += .5; low -= .5; }
         double left = mini ? 5 : 51, right = w - (mini ? 5 : 22);
         double top = mini ? 5 : 12, bottom = h - (mini ? 5 : 29);
-        if (bottom < top || right < left) return;
-        double X(int i) => left + (right - left) * i / (n - 1);
+        if (bottom < top || right <= left) return;
+        double X(int i) => n == 1 ? (left + right) / 2 : left + (right - left) * i / (n - 1);
         double Y(double v) => bottom - (bottom - top) * (v - low) / (high - low);
         int TimeAt(int i) => end - n + 1 + i;
         void DrawText(string text, double x, double y, string ink, double size = 11.5, double align = 0)
@@ -85,11 +85,12 @@ sealed class TracePlot : Control
                 DrawText(value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + (meta.Unit == "°C" ? "°" : meta.Unit == "%" ? "%" : ""), left - 10, y, Quiet, 11.5, 1);
                 dc.DrawLine(grid, new(left, y), new(right, y));
             }
-            for (int j = 0; j <= 6; j++)
+            int timeTicks = Math.Min(6, n - 1);
+            for (int j = 0; j <= timeTicks; j++)
             {
-                int idx = (n - 1) * j / 6;
+                int idx = timeTicks == 0 ? 0 : (n - 1) * j / timeTicks;
                 double x = Math.Round(X(idx)) + .5;
-                if (j > 0 && j < 6) dc.DrawLine(new Pen(B(Tint(Quiet, 28)), 1), new(x, top), new(x, bottom));
+                if (j > 0 && j < timeTicks) dc.DrawLine(new Pen(B(Tint(Quiet, 28)), 1), new(x, top), new(x, bottom));
                 DrawText(data.Time(TimeAt(idx)), x, bottom + 17, Sub, 11.5, .5);
             }
             if (signal == Signal.Heat)
@@ -122,44 +123,30 @@ sealed class TracePlot : Control
                 new GradientStop(Color.Parse(Tint(color,4)),1)]
         };
         int chunk = Math.Max(1, (int)Math.Ceiling(n / (right - left) * (mini ? 2.45 : 2.1)));
-        List<Point> samples = [];
         var stroke = new Pen(B(color), mini ? 1.5 : 2.05, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
-        void Paint()
+        Point At(int index) => new(X(index), Y(series[start + index]));
+        foreach (var segment in Samples.LineSegments(series, start, n, chunk))
         {
-            if (samples.Count < 2) { samples.Clear(); return; }
+            var first = At(segment[0]);
+            if (segment.Count == 1)
+            {
+                double radius = mini ? 1.5 : 2.5;
+                dc.DrawEllipse(B(color), null, first, radius, radius);
+                continue;
+            }
             var area = new StreamGeometry(); var line = new StreamGeometry();
             using (var a = area.Open()) using (var b = line.Open())
             {
-                a.BeginFigure(new(samples[0].X, bottom), true); a.LineTo(samples[0]); b.BeginFigure(samples[0], false);
-                for (int i = 1; i < samples.Count; i++) { a.LineTo(samples[i]); b.LineTo(samples[i]); }
-                b.EndFigure(false); a.LineTo(new(samples[^1].X, bottom)); a.EndFigure(true);
+                a.BeginFigure(new(first.X, bottom), true); a.LineTo(first); b.BeginFigure(first, false);
+                for (int i = 1; i < segment.Count; i++)
+                {
+                    var point = At(segment[i]);
+                    a.LineTo(point); b.LineTo(point);
+                }
+                b.EndFigure(false); a.LineTo(new(X(segment[^1]), bottom)); a.EndFigure(true);
             }
-            dc.DrawGeometry(fill, null, area); dc.DrawGeometry(null, stroke, line); samples.Clear();
+            dc.DrawGeometry(fill, null, area); dc.DrawGeometry(null, stroke, line);
         }
-        int i = 0;
-        while (i < n)
-        {
-            if (!double.IsFinite(series[start + i])) { Paint(); i++; continue; }
-            int begin = i;
-            double sum = 0;
-            while (i < n && i - begin < chunk && double.IsFinite(series[start + i]))
-                sum += series[start + i++];
-            bool hasMin = dipIdx >= begin && dipIdx < i;
-            bool hasMax = peakIdx >= begin && peakIdx < i;
-            if (hasMin || hasMax)
-            {
-                foreach (int idx in new[] { dipIdx, peakIdx }.Distinct().Order())
-                    if (idx >= begin && idx < i) samples.Add(new(X(idx), Y(series[start + idx])));
-                if (i == n && peakIdx != n - 1 && dipIdx != n - 1)
-                    samples.Add(new(X(n - 1), Y(series[start + n - 1])));
-            }
-            else
-            {
-                double v = i == n && !mini ? series[start + n - 1] : sum / (i - begin);
-                samples.Add(new(X(i == n ? n - 1 : (begin + i - 1) / 2), Y(v)));
-            }
-        }
-        Paint();
         void MarkPoint(int idx, double value, string ink, double offset = 0)
         {
             var pt = new Point(Math.Clamp(X(idx) + offset, left, right), Y(value));
