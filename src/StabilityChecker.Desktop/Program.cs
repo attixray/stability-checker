@@ -189,10 +189,17 @@ sealed partial class Dashboard
             log.Add($"{signal}: {st.Count} valid, {st.Min:F2} to {st.Max:F2}");
         }
         Render("overview");
+        candleMode = CandleBody.Median;
+        Render("candles"); Render("candles-small", 960, 708);
+        selected = Signal.Board; Render("candles-board", 960, 708);
+        selected = Signal.Heat; candleMode = null;
         Render("compact-overview", 960, 708);
         selected = Signal.Load; Render("usage", 960, 708);
         CompareCpu();
         Render("compare");
+        candleMode = CandleBody.Median;
+        Render("candles-compare", 960, 708);
+        candleMode = null;
         selection.Toggle(Signal.Gpu); selection.Toggle(Signal.Fan);
         Render("compare-small", 960, 708);
         selection.Toggle(Signal.V12);
@@ -233,6 +240,9 @@ sealed partial class Dashboard
         data = current; Light = true; Render("compact", 960, 708);
         selected = Signal.Power; selection.Toggle(Signal.Load); selection.Toggle(Signal.V12);
         Render("compare-light", 960, 708);
+        candleMode = preferredBody = CandleBody.Average;
+        Render("candles-light", 960, 708);
+        candleMode = null;
         InitTray();
         if (tray == null || !tray.IsVisible) throw new Exception("Tray did not start");
         Pause(); if (!paused) throw new Exception("Pause failed");

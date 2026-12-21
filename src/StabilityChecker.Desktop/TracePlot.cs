@@ -9,6 +9,7 @@ sealed class TracePlot : Control
     readonly int count;
     readonly Func<int?>? focus;
     Point? hover;
+    internal CandleBody? Candles { get; init; }
     public TracePlot(Samples source, Signal channel, int minutes = 60, bool spark = false, Func<int?>? focus = null, Action<int>? seek = null)
     {
         data = source; signal = channel; count = minutes * 60; mini = spark; this.focus = focus;
@@ -95,6 +96,22 @@ sealed class TracePlot : Control
             {
                 dc.DrawLine(new Pen(B(Tint(Hot, 180)), 1.1, new DashStyle([5, 4], 0)), new(left, Y(100)), new(right, Y(100)));
             }
+        }
+        if (!mini && Candles is { } mode)
+        {
+            int cursor = pinned ?? -1;
+            if (hover is { } pointer)
+                cursor = TimeAt((int)Math.Round(Math.Clamp((pointer.X - left) / (right - left), 0, 1) * (n - 1)));
+            if (cursor >= TimeAt(0) && cursor <= end)
+            {
+                double x = X(cursor - TimeAt(0));
+                dc.DrawLine(new Pen(B(Quiet), 1, new DashStyle([3,3],0)), new(x,top), new(x,bottom));
+            }
+            var bar = CandleDrawing.Draw(dc, data, signal, TimeAt(0), end, count / 60, mode, X, Y, cursor, false,
+                TimeAt(dipIdx), TimeAt(peakIdx));
+            if (bar.HasValue && hover.HasValue)
+                CandleDrawing.Tooltip(dc, data, signal, bar.Value, mode, hover.Value.X, w, top);
+            return;
         }
         // Split at gaps and preserve both extremes in chronological order, even within a single pixel.
         var fill = new LinearGradientBrush

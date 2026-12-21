@@ -45,11 +45,7 @@ sealed partial class Dashboard : Window
             if (e.Key == Key.Escape) { panel = ""; pinned = null; Rebuild(); e.Handled = true; }
             if (e.Key == Key.Space && e.KeyModifiers == KeyModifiers.Control) { Pause(); e.Handled = true; }
         };
-        timer.Tick += (_, _) =>
-        {
-            Refresh();
-            if (DateTime.UtcNow >= nextUpdateCheck && pending == null) _ = CheckUpdates(true);
-        };
+        timer.Tick += (_, _) => Refresh();
         Opened += (_, _) => StartMonitoring();
         Closed += (_, _) => { disposed = true; timer.Stop(); tray?.Dispose(); store.Dispose(); };
         Rebuild();
@@ -275,29 +271,61 @@ sealed partial class Dashboard : Window
             active ? color : Line, new(10, 11, 10, 10));
         return SensorTarget(box, s, active ? Tint(color, 42) : Hover);
     }
-    Control Segments(string[] items, int active, Action<int> change)
+    Control Segments(string[] items, int active, Action<int> change, double padding = 11)
     {
         var h = H(1);
         for (int i = 0; i < items.Length; i++)
         {
             int index = i;
             var chip = Tap(Box(Text(items[i], 12.5, i == active ? Ink : Sub, i == active ? 600 : 400).Middle(), i == active ? Tint(Accent, Light ? (byte)38 : (byte)33) : null, 4,
-                pad: new Thickness(11, 0)), () => change(index), null, i == active ? Tint(Accent, 54) : Hover);
+                pad: new Thickness(padding, 0)), () => change(index), null, i == active ? Tint(Accent, 54) : Hover);
             chip.Height = 25; h.Children.Add(chip);
         }
         var border = Box(h, Light ? "#F3F5F8" : "#15171B", 6, Line, new(2)); border.VerticalAlignment = VerticalAlignment.Center;
         return border;
     }
     Control RangePicker() => Segments(["5 min", "15 min", "60 min"], minutes == 5 ? 0 : minutes == 15 ? 1 : 2,
-        i => { minutes = new[] { 5, 15, 60 }[i]; Rebuild(); });
+        i => { minutes = new[] { 5, 15, 60 }[i]; Rebuild(); }, 8);
+    CandleBody? candleMode;
+    CandleBody preferredBody = CandleBody.Median;
+    Control ChartControls()
+    {
+        var mode = Segments(["Line", "Candles"], candleMode.HasValue ? 1 : 0, index =>
+        {
+            candleMode = index == 0 ? null : preferredBody;
+            Rebuild();
+        }, 8);
+        var controls = H(7, mode);
+        if (candleMode.HasValue)
+        {
+            var choice = new ComboBox
+            {
+                ItemsSource = Enum.GetNames<CandleBody>(), SelectedIndex = (int)preferredBody,
+                Width = 102, Height = 31, MinHeight = 29, FontSize = 12.5,
+                Padding = new(8, 3), VerticalContentAlignment = VerticalAlignment.Center,
+                Background = B(Bg), Foreground = B(Ink), BorderBrush = B(Line)
+            };
+            choice.Tip($"Each {minutes} s candle starts at the first reading and ends at the selected value. Hollow rises, filled falls. Wicks show the low and high.");
+            choice.SelectionChanged += (_, _) =>
+            {
+                if (choice.SelectedIndex < 0 || preferredBody == (CandleBody)choice.SelectedIndex) return;
+                preferredBody = (CandleBody)choice.SelectedIndex;
+                candleMode = preferredBody;
+                Dispatcher.UIThread.Post(Rebuild);
+            };
+            controls.Children.Add(choice);
+        }
+        controls.Children.Add(RangePicker());
+        return controls;
+    }
     Control Chart()
     {
         var m = Samples.Definitions[selected];
-        var plot = new TracePlot(data, selected, minutes, false, () => pinned, Seek); Update(plot.InvalidateVisual);
-        var header = H(9, UI.Icon("pulse", 20, Tone(m.Color)), Text(m.Name, 16, Fg, 600));
+        var plot = new TracePlot(data, selected, minutes, false, () => pinned, Seek) { Candles = candleMode }; Update(plot.InvalidateVisual);
+        var header = H(9, UI.Icon("pulse", 20, Tone(m.Color)), Text(m.Name, m.Name.Length > 20 ? 14 : 16, Fg, 600));
         if (Samples.Estimated(selected))
             header.Children.Add(Box(Text("EST", 10, Sub, 600), Hover, 4, Line, new(5, 1)).Tip("Estimated voltage from a board sensor"));
-        var head = Col("*,Auto", header, RangePicker()).Pad(17);
+        var head = Col("*,Auto", header, ChartControls()).Pad(15);
         var stat = data.ChartStats(selected, minutes, pinned);
         Update(() => stat = data.ChartStats(selected, minutes, pinned));
         Control ChartExtreme(bool min)

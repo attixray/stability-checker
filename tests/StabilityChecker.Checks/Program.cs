@@ -124,6 +124,27 @@ Assert(utilization.Count == 2 && utilization.Mean == 50 && utilization.Min == 0 
 Assert(cpu.Export().Split('\n')[0].TrimEnd().EndsWith(",CPU_load_pct") &&
     cpu.ExportExtremes(5).Contains("CPU usage,%,0,"), "CPU usage exports");
 Console.WriteLine("OK  Multi-selection, total CPU usage, gaps, range and exports");
+var candleSeries = new Samples(false);
+double[] input = [double.NaN, 20, 80, 10, 30, double.NaN, double.NaN, double.NaN, double.NaN,
+    double.NaN, 0, 100, 25, double.NaN, double.NaN, 50];
+var midnight = DateTimeOffset.Parse("2026-01-02T00:00:00+01:00");
+candleSeries.Replace(3, input.Select((value, i) =>
+{
+    var t = midnight.AddSeconds(i - 5).AddMilliseconds(120);
+    return new Reading(t.ToUnixTimeMilliseconds(), t, Enumerable.Repeat(value, Samples.Keys.Length).ToArray());
+}));
+List<Candle> Bars(int seconds, int offset = 0) => Candle.Collect(candleSeries, Signal.Heat, candleSeries.First + offset, candleSeries.Now, seconds);
+var bars = Bars(5);
+Assert(bars.Count == 3 && bars[0].Valid == 4 && bars[1].First == candleSeries.First + 10, "Skip empty periods and missing samples");
+Assert(bars[0].Open == 20 && bars[0].Low == 10 && bars[0].High == 80 &&
+    bars[0].Body(CandleBody.Median) == 25 && bars[0].Body(CandleBody.Average) == 35 &&
+    bars[0].Body(CandleBody.Last) == 30, "First, min, max, median, average and last");
+Assert(bars[1].Median == 25 && bars[1].Low == 0 && bars[1].High == 100 &&
+    bars[2].Open == 50 && bars[2].Close == 50 && bars[2].Valid == 1, "Real zero, spike and partial candle");
+Assert(Bars(5, 3)[0].Median == 20 && Bars(5, 3)[1] == bars[1], "Moving viewport preserves clock alignment");
+Assert(Bars(15).Count == 2 && Bars(60).Count == 2, "Minute boundary at midnight");
+Assert(candleSeries.Get(Signal.Heat, candleSeries.First + 2) == 80, "Candle sorting leaves raw readings intact");
+Console.WriteLine("OK  Clock-aligned candles, three body modes, gaps, spikes and partial intervals");
 if (args.Contains("--native"))
 {
     string local = Path.Combine(temp.Root, "local.sqlite");

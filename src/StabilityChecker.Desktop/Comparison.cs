@@ -49,13 +49,13 @@ sealed partial class Dashboard
     Control Comparison()
     {
         Signal[] channels = selection.Channels.ToArray();
-        var plot = new ComparisonPlot(data, channels, minutes, () => pinned, Seek);
+        var plot = new ComparisonPlot(data, channels, minutes, () => pinned, Seek) { Candles = candleMode };
         // Show the top layer first without reversing the painter's order.
         var readings = channels.Reverse().ToArray();
         var heading = H(9, UI.Icon("pulse", 20, Ink), Text("Compare", 16, Fg, 600),
-            Rule(true).Pad(3), Text("Independent scales", 12, Sub));
+            Rule(true).Pad(3), Text(candleMode.HasValue ? $"{minutes} s" : "Independent scales", 12, Sub));
         heading.Tip("Compare changes over time. Each line uses its own range. Point to a time for exact values.");
-        var header = Col("*,Auto", heading, RangePicker()).Pad(17);
+        var header = Col("*,Auto", heading, ChartControls()).Pad(15);
         var chart = Box(Row("48,*", header, plot.Pad(7)), Card, 9, Line);
         var time = Text("", 13, Ink, 600);
         var caption = Col("*,Auto", Text($"Readings ({channels.Length})", 15, Fg, 600), time.Right()).Pad(14);
@@ -106,6 +106,7 @@ sealed class ComparisonPlot : Control
     readonly int minutes;
     readonly Func<int?> pin;
     double? hoverX;
+    internal CandleBody? Candles { get; init; }
     public Action? HoverChanged { get; set; }
     public int? HoverSlot
     {
@@ -163,6 +164,32 @@ sealed class ComparisonPlot : Control
             dc.DrawText(label, new(x - label.Width / 2, bottom + 8));
         }
 
+        if (Candles is { } mode)
+        {
+            int slot = HoverSlot ?? pin() ?? -1;
+            if (slot >= first && slot <= end)
+            {
+                double x = X(slot - first);
+                dc.DrawLine(new Pen(B(Sub), 1, new DashStyle([3,3],0)), new(x,top), new(x,bottom));
+            }
+            bool any = false;
+            (Signal Sensor, Candle Bar)? active = null;
+            foreach (var channel in channels)
+            {
+                var stats = data.ChartStats(channel, minutes, pin());
+                if (stats.Count == 0) continue;
+                any = true;
+                var meta = Samples.Definitions[channel];
+                double low = Math.Min(stats.Min, meta.Low), high = Math.Max(stats.Max, meta.High);
+                double Y(double value) => bottom - (value - low) / (high - low) * (bottom - top);
+                var bar = CandleDrawing.Draw(dc, data, channel, first, end, minutes, mode, X, Y, slot, true);
+                if (bar.HasValue) active = (channel, bar.Value);
+            }
+            if (!any) Empty("No readings in this interval");
+            if (hoverX.HasValue && active.HasValue)
+                CandleDrawing.Tooltip(dc, data, active.Value.Sensor, active.Value.Bar, mode, hoverX.Value, Bounds.Width, top);
+            return;
+        }
         // All channels share time, never a numeric Y axis. Preserve a signal's
         // normal scale as in the single chart, expanding it for outliers.
         var layers = new List<(StreamGeometry Area, StreamGeometry Line, string Color, List<Point> Dots)>();

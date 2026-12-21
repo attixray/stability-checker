@@ -31,6 +31,23 @@ The overview uses orange for CPU temperature, cyan for CPU power, gray for total
 
 ![Five synchronized readings with matching card borders, lines and values](docs/images/compare-all.png)
 
+## Read a candle chart
+
+Choose **Candles** above the graph. The **5 min**, **15 min** and **60 min** views group readings into 5-, 15- and 60-second periods. Each wick spans the minimum and maximum. The body starts at the first valid reading. Choose its other end from the dropdown.
+
+| Mode | Body endpoint |
+| --- | --- |
+| **Median** (default) | The middle reading after sorting, or the mean of the two middle readings. Short spikes remain visible in the wick. |
+| **Average** | The arithmetic mean of valid readings in the interval. |
+| **Last** | The final valid reading, as in a conventional open-high-low-close chart. |
+
+Hollow bodies rise, filled bodies fall and a dash indicates little or no change. Hover for the interval, sample count and values. In comparison mode, the tooltip describes the topmost sensor with readings in that interval. **Readings** still shows each sensor at the selected second.
+
+Periods follow the clock. At the edges of a chart only the visible portion is included. Missing values are ignored and empty periods stay blank. Switching back to **Line** restores the trace. Recording and raw CSV export keep their original resolution.
+
+![CPU temperature candles with a median body and low and high wicks](docs/images/candles.png)
+
+
 ## Rewind the timeline
 
 Drag the **Timeline** handle below the chart or click a point on the graph. When both recordings are available, the left segment covers **Before restart** and the right segment covers **Current session**. Each has its own time scale. Drag across the break to skip the unrecorded interval. The chart, statistics and CSV export use the selected session. The cards and the **Selected** column show the readings for that second. Switch sensors to compare them at the same time. The 5- and 15-minute charts follow the selection, while the cards and table keep their one-hour ranges.
@@ -76,7 +93,7 @@ The built-in recorder samples approximately once per second. It keeps up to an h
 
 If you already use a compatible background recorder, **Settings → Data source → Choose file** opens its SQLite database read-only. **Auto** restores discovery. When the status bar shows **Background recorder**, that process manages recording, permissions and retention separately.
 
-The installed app checks GitHub Releases shortly after launch and every six hours. Choose **Settings → Updates → Check for updates** for a manual check. If a newer version is available, choose **Apply & restart** to download it and restart the app. Monitoring works offline. Update checks and the optional driver download require internet access.
+The app checks GitHub Releases only when you choose **Settings → Updates → Check for updates**. If a newer version is available, choose **Apply & restart** to download it and restart the app. Monitoring works offline. Update checks and the optional driver download require internet access.
 
 ## Build from source
 
@@ -92,7 +109,7 @@ dotnet run --project src/StabilityChecker.Desktop -c Release --no-build
 To run the checks and build the self-contained Windows installer and update feed, use a fresh version number for each release.
 
 ```powershell
-./scripts/Pack.ps1 -Version 1.0.8
+./scripts/Pack.ps1 -Version 1.0.9
 ```
 
 Publish the three files from `artifacts/releases/<version>/` together in the same GitHub release. Users only need the setup EXE. Velopack reads `releases.win.json` and downloads the matching full `.nupkg` for in-app updates.

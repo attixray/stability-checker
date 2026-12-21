@@ -54,6 +54,7 @@ sealed class Samples(bool prior)
     public string DateAt(int slot) => slot < First || slot > Now ? "No samples" : rows[slot - First].Stamp.ToString("MMM d, yyyy", CultureInfo.InvariantCulture);
     public string Time(int slot, bool seconds = true) => slot < First || slot > Now ? "—" :
         rows[slot - First].Stamp.ToString(seconds ? "HH:mm:ss" : "HH:mm", CultureInfo.InvariantCulture);
+    internal long Millisecond(int slot) => rows[slot - First].Ms;
     public double Get(Signal s, int slot) => slot < First || slot > Now ? double.NaN : rows[slot - First].Values[(int)s];
     public int Length(int minutes)
     {
