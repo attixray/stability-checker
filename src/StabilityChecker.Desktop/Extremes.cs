@@ -9,6 +9,7 @@ sealed partial class Dashboard
         minutes = range;
         pinned = data.Now - (minimum ? stats.MinAge : stats.MaxAge);
         selected = signal;
+        Remember();
         page = View.Overview;
         panel = "";
         group = Array.FindIndex(Samples.Tables, channels => channels.Contains(signal));

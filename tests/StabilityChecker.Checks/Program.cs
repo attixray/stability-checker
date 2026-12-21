@@ -170,6 +170,39 @@ Assert(normal.Body(CandleBody.Median) == new CandleBand(10,30,20) &&
     "Odd sample, descending close and unclipped spread");
 Assert(Minute(0,100).Body(CandleBody.Median) == new CandleBand(25,75,50), "Two-sample interpolation");
 Console.WriteLine("OK  Median with quartiles, population SD and clipping, first/last, missing samples and spikes");
+string settingsPath = Path.Combine(temp.Root, "settings.json");
+var fresh = Settings.Load(settingsPath);
+var restored = new SeriesSelection();
+Assert((fresh.Chart ?? new ChartPreferences()).Restore(restored) == ((CandleBody?)null, CandleBody.Median, 60)
+    && restored.Channels.SequenceEqual(new[]{ Signal.Heat }), "Fresh install opens CPU temperature in Line mode");
+File.WriteAllText(settingsPath, """{"Light":true,"Accent":"#BB9BFF","CloseToTray":false,"Database":"example.sqlite"}""");
+var legacy = Settings.Load(settingsPath);
+Assert(legacy.Chart == null && legacy.Light && legacy.Database == "example.sqlite" && !legacy.CloseToTray, "Read pre-chart preferences");
+var chosen = new SeriesSelection { Single = Signal.Power };
+chosen.Toggle(Signal.V12);
+chosen.Toggle(Signal.Heat);
+chosen.Toggle(Signal.V12);
+chosen.Toggle(Signal.V12);
+foreach (var body in Enum.GetValues<CandleBody>())
+foreach (var candles in new[]{ false, true })
+foreach (var duration in new[]{ 5, 15, 60 })
+{
+    var model = legacy with { Chart = ChartPreferences.Capture(chosen, candles, body, duration) };
+    Assert(model.Save(), "Save view before closing");
+    var fromDisk = Settings.Load(settingsPath);
+    Assert(fromDisk.Light && fromDisk.Accent == "#BB9BFF" && !fromDisk.CloseToTray && fromDisk.Database == legacy.Database, "Existing preferences remain");
+    var state = fromDisk.Chart!.Restore(restored);
+    Assert(state.Mode == (candles ? body : (CandleBody?)null) && state.Preferred == body && state.Minutes == duration, "Restore chart and previous candle style");
+    Assert(restored.Channels.SequenceEqual(new[]{ Signal.Power, Signal.Heat, Signal.V12 }), "Restore ordered layers");
+}
+Assert(!File.Exists(settingsPath + ".tmp") && !File.ReadAllText(settingsPath).Contains("FileName"), "Local settings file only");
+new ChartPreferences(["old", "GPU_C", "GPU_C", "CPU_load_pct"]).Restore(restored);
+Assert(restored.Channels.SequenceEqual(new[]{ Signal.Gpu, Signal.Load }), "Unknown or duplicate sensor keys");
+var fallback = new ChartPreferences(["unknown"], true, "unknown", -1).Restore(restored);
+Assert(fallback == (CandleBody.Median, CandleBody.Median, 60) && restored.Channels.SequenceEqual(new[]{Signal.Heat}), "Unknown settings fallback");
+File.WriteAllText(settingsPath, "{");
+Assert(Settings.Load(settingsPath).Chart == null, "Invalid JSON fallback");
+Console.WriteLine("OK  First run, legacy settings, layer order, chart modes, preferred candles, ranges and invalid files");
 if (args.Contains("--native"))
 {
     string local = Path.Combine(temp.Root, "local.sqlite");

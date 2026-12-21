@@ -13,6 +13,7 @@ sealed partial class Dashboard : Window
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly List<Action> updates = [];
     readonly bool renderOnly;
+    readonly Prefs initialPrefs;
     SensorStore store;
     string? customFile;
     bool fetching, disposed;
@@ -34,6 +35,9 @@ sealed partial class Dashboard : Window
     {
         store = source; data = current; renderOnly = render;
         recordings = new(previous, current);
+        initialPrefs = prefs;
+        var initialChart = renderOnly ? new ChartPreferences() : prefs.Chart ?? new ChartPreferences();
+        (candleMode, preferredBody, minutes) = initialChart.Restore(selection);
         Light = prefs.Light; Accent = prefs.Accent; closeToTray = prefs.CloseToTray; customFile = prefs.Database;
         Title = "Stability Checker"; Width = 1120; Height = 804; MinWidth = 960; MinHeight = 708;
         FontFamily = new FontFamily("Segoe UI");
@@ -97,7 +101,13 @@ sealed partial class Dashboard : Window
     }
     void Remember()
     {
-        if (!renderOnly && !new Prefs(Light, Accent, closeToTray, customFile).Save())
+        if (renderOnly) return;
+        var prefs = initialPrefs with
+        {
+            Light = Light, Accent = Accent, CloseToTray = closeToTray, Database = customFile,
+            Chart = ChartPreferences.Capture(selection, candleMode.HasValue, preferredBody, minutes)
+        };
+        if (!prefs.Save())
         {
             notice = "Could not save preferences"; noticeUntil = DateTime.UtcNow.AddSeconds(5);
         }
@@ -112,6 +122,7 @@ sealed partial class Dashboard : Window
     {
         page = View.Overview; selected = s; pinned = anchor ?? pinned; panel = "";
         if (anchor.HasValue) minutes = 60;
+        Remember();
         Rebuild();
     }
     void Toggle(string name) { panel = panel == name ? "" : name; Rebuild(); }
@@ -285,14 +296,15 @@ sealed partial class Dashboard : Window
         return border;
     }
     Control RangePicker() => Segments(["5 min", "15 min", "60 min"], minutes == 5 ? 0 : minutes == 15 ? 1 : 2,
-        i => { minutes = new[] { 5, 15, 60 }[i]; Rebuild(); }, 8);
-    CandleBody? candleMode = CandleBody.Median;
+        i => { minutes = new[] { 5, 15, 60 }[i]; Remember(); Rebuild(); }, 8);
+    CandleBody? candleMode;
     CandleBody preferredBody = CandleBody.Median;
     Control ChartControls()
     {
         var mode = Segments(["Line", "Candles"], candleMode.HasValue ? 1 : 0, index =>
         {
             candleMode = index == 0 ? null : preferredBody;
+            Remember();
             Rebuild();
         }, 8);
         var controls = H(7, mode);
@@ -317,6 +329,7 @@ sealed partial class Dashboard : Window
                 if (choice.SelectedIndex < 0 || preferredBody == (CandleBody)choice.SelectedIndex) return;
                 preferredBody = (CandleBody)choice.SelectedIndex;
                 candleMode = preferredBody;
+                Remember();
                 Dispatcher.UIThread.Post(Rebuild);
             };
             controls.Children.Add(choice);

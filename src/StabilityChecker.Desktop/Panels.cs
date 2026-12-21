@@ -87,7 +87,7 @@ sealed partial class Dashboard
                 var item = Col("28,*,22", icon, txt, session == data ? UI.Icon("check", 17, Ink) : new Border());
                 list.Children.Add(Tap(Box(item, session == data ? Hover : null, 6, pad: new(10, 9)), () =>
                 {
-                    data = session; page = View.Overview; minutes = 60; pinned = null; panel = ""; Rebuild();
+                    data = session; page = View.Overview; pinned = null; panel = ""; Rebuild();
                 }));
             }
             var drop = Box(list, Card, 9, Line, new(5)); drop.Width = 284;

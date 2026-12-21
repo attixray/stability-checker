@@ -29,12 +29,14 @@ sealed partial class Dashboard
         selected = Signal.Heat;
         selection.Toggle(Signal.Power);
         selection.Toggle(Signal.Load);
+        Remember();
         Rebuild();
     }
 
     void ToggleSeries(Signal signal)
     {
         selection.Toggle(signal);
+        Remember();
         page = View.Overview;
         panel = "";
         Rebuild();

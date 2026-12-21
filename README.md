@@ -33,7 +33,7 @@ The overview uses orange for CPU temperature, cyan for CPU power, gray for total
 
 ## Read a candle chart
 
-Stability Checker starts in **Candles → Median**. Each wick reaches the lowest and highest valid readings. The **5 min**, **15 min** and **60 min** views use 5-, 15- and 60-second periods respectively.
+On first launch, Stability Checker shows **CPU temperature** in **Line** mode. Select **Candles** for the **Median** view. Each wick reaches the lowest and highest valid readings. The **5 min**, **15 min** and **60 min** views use 5-, 15- and 60-second periods respectively.
 
 | Mode | Body | Horizontal mark |
 | --- | --- | --- |
@@ -49,6 +49,10 @@ Percentiles use linear interpolation at zero-based index `(n - 1) × p` in the s
 
 ![CPU temperature with a P25–P75 body, a median mark and full minimum and maximum wicks](docs/images/candles.png)
 
+
+## Restore your chart after a restart
+
+Stability Checker saves the selected sensors in layer order, the **Line** or **Candles** view, your preferred candle calculation and the 5-, 15- or 60-minute range when you change them. The file is local to your Windows account at `%LocalAppData%\StabilityChecker.Data\settings.json`. Both normal and tray launches restore the chart with current readings. Pausing, hovering and scrubbing through a previous recording do not save a frozen timestamp.
 
 ## Rewind the timeline
 
@@ -111,7 +115,7 @@ dotnet run --project src/StabilityChecker.Desktop -c Release --no-build
 To run the checks and build the self-contained Windows installer and update feed, use a fresh version number for each release.
 
 ```powershell
-./scripts/Pack.ps1 -Version 1.0.10
+./scripts/Pack.ps1 -Version 1.0.11
 ```
 
 Publish the three files from `artifacts/releases/<version>/` together in the same GitHub release. Users only need the setup EXE. Velopack reads `releases.win.json` and downloads the matching full `.nupkg` for in-app updates.

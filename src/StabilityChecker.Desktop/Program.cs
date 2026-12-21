@@ -188,7 +188,8 @@ sealed partial class Dashboard
             var st = current.Window(signal).Stats;
             log.Add($"{signal}: {st.Count} valid, {st.Min:F2} to {st.Max:F2}");
         }
-        if (candleMode != CandleBody.Median) throw new Exception("Expected median candles by default");
+        if (candleMode.HasValue || preferredBody != CandleBody.Median || !selection.Channels.SequenceEqual(new[] { Signal.Heat }))
+            throw new Exception("Expected CPU temperature in Line mode and Median as the initial candle style");
         Render("overview");
         candleMode = CandleBody.Median;
         Render("candles"); Render("candles-small", 960, 708);

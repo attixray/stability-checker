@@ -5,32 +5,72 @@ using System.Text.Json;
 
 namespace StabilityChecker.Desktop;
 
-// Keep the front end unprivileged. The existing background recorder owns its
-// SQLite database. On a PC without it a separate per-user store is used.
-sealed record Settings(bool Light = false, string Accent = "#FF983F", bool CloseToTray = true, string? Database = null)
+// Serialize stable recorder keys in paint order. Unknown or removed sensors
+// can be skipped without discarding other preferences from a previous version.
+sealed record ChartPreferences(string[]? Channels = null, bool Candles = false,
+    string Body = nameof(CandleBody.Median), int Minutes = 60)
+{
+    internal static ChartPreferences Capture(SeriesSelection selection, bool candles, CandleBody body, int minutes) =>
+        new(selection.Channels.Select(signal => Samples.Keys[(int)signal]).ToArray(), candles, body.ToString(), minutes);
+
+    internal (CandleBody? Mode, CandleBody Preferred, int Minutes) Restore(SeriesSelection selection)
+    {
+        var signals = new List<Signal>();
+        foreach (var key in Channels ?? [])
+        {
+            int index = Array.IndexOf(Samples.Keys, key);
+            if (index >= 0 && !signals.Contains((Signal)index)) signals.Add((Signal)index);
+        }
+        selection.Single = signals.FirstOrDefault(Signal.Heat);
+        foreach (var signal in signals.Skip(1)) selection.Toggle(signal);
+        var body = Body switch
+        {
+            nameof(CandleBody.Average) => CandleBody.Average,
+            nameof(CandleBody.Last) => CandleBody.Last,
+            _ => CandleBody.Median
+        };
+        return (Candles ? body : null, body, Minutes is 5 or 15 or 60 ? Minutes : 60);
+    }
+}
+
+sealed record Settings(bool Light = false, string Accent = "#FF983F", bool CloseToTray = true,
+    string? Database = null, ChartPreferences? Chart = null)
 {
     internal static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StabilityChecker.Data");
-    static readonly string FileName = Path.Combine(Folder, "settings.json");
-    public static Settings Load()
+    static readonly string DefaultFile = Path.Combine(Folder, "settings.json");
+    internal string FileName { get; init; } = DefaultFile;
+
+    public static Settings Load(string? file = null)
     {
+        file ??= DefaultFile;
         try
         {
-            var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FileName));
-            if (s != null && s.Accent is "#FF983F" or "#70B7FF" or "#53DBB0" or "#BB9BFF" or "#FB869A") return s;
+            var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(file));
+            if (s != null && s.Accent is "#FF983F" or "#70B7FF" or "#53DBB0" or "#BB9BFF" or "#FB869A")
+                return s with { FileName = file };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
-        return new();
+        return new() { FileName = file };
     }
+
     public bool Save()
     {
         try
         {
-            Directory.CreateDirectory(Folder);
+            Directory.CreateDirectory(Path.GetDirectoryName(FileName)!);
             string tmp = FileName + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(this)); File.Move(tmp, FileName, true); return true;
+            // Replace the previous file only after the new JSON is flushed.
+            using (var stream = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(stream, this);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(tmp, FileName, true);
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
+
     public static string? Discover()
     {
         // Inspect only the path of the known user shortcut. Do not execute it.
