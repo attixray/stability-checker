@@ -17,9 +17,9 @@ sealed class Samples(bool prior)
     public const int Span = 3600;
     public static readonly Dictionary<Signal, Metric> Definitions = new()
     {
-        [Signal.Heat] = new("CPU temperature", "°C", "cpu", "#FF686C", 20, 110),
-        [Signal.Power] = new("CPU power", "W", "bolt", "#51D98A", 0, 300),
-        [Signal.Gpu] = new("GPU temperature", "°C", "gpu", "#FFA238", 20, 90),
+        [Signal.Heat] = new("CPU temperature", "°C", "cpu", "#FF983F", 20, 110),
+        [Signal.Power] = new("CPU power", "W", "bolt", "#B18AFF", 0, 300),
+        [Signal.Gpu] = new("GPU temperature", "°C", "gpu", "#FF50D5", 20, 90),
         [Signal.Fan] = new("Fan 1", "RPM", "fan", "#64AEFF", 600, 1800),
         [Signal.CoreV] = new("CPU core", "V", "cpu", "#FFD165", .6, 1.6, 3),
         [Signal.V12] = new("+12 V", "V", "plug", "#53DBEB", 11.4, 12.6, 3),
