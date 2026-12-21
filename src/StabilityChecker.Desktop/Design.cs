@@ -41,7 +41,7 @@ static class UI
     {
         var c = Color.Parse(hex); return new Color(opacity, c.R, c.G, c.B).ToString();
     }
-    internal static string Tone(string hex) => Light ? Darken(hex) : hex;
+    internal static string Tone(string hex) => Light ? (hex == "#BEC3CB" ? "#5E6671" : Darken(hex)) : hex;
     internal static IBrush B(string s) => new ImmutableSolidColorBrush(Color.Parse(s));
     internal static TextBlock Text(string text, double size = 13, string? color = null, int weight = 400) =>
         new()

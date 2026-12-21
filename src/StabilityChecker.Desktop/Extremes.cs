@@ -55,7 +55,7 @@ sealed partial class Dashboard
             foreach (var signal in Samples.Tables[index])
             {
                 var m = Samples.Definitions[signal];
-                var tone = signal == Signal.Heat ? Ink : Tone(m.Color);
+                var tone = Tone(m.Color);
                 var name = H(10, UI.Icon(m.Icon, 17, tone), Text(m.Name, 13.5, Fg, 500));
                 if (Samples.Estimated(signal))
                     name.Children.Add(Box(Text("EST", 9.5, Sub, 600), Hover, 4, Line, new(5, 1)).Tip("Estimated board reading; scaling depends on the motherboard."));

@@ -17,18 +17,18 @@ sealed class Samples(bool prior)
     public const int Span = 3600;
     public static readonly Dictionary<Signal, Metric> Definitions = new()
     {
-        [Signal.Heat] = new("CPU temperature", "°C", "cpu", "#FF983F", 20, 110),
-        [Signal.Power] = new("CPU power", "W", "bolt", "#69B2FF", 0, 300),
-        [Signal.Gpu] = new("GPU temperature", "°C", "gpu", "#55D6B2", 20, 90),
-        [Signal.Fan] = new("Fan 1", "RPM", "fan", "#B49BFF", 600, 1800),
+        [Signal.Heat] = new("CPU temperature", "°C", "cpu", "#FF686C", 20, 110),
+        [Signal.Power] = new("CPU power", "W", "bolt", "#51D98A", 0, 300),
+        [Signal.Gpu] = new("GPU temperature", "°C", "gpu", "#FFA238", 20, 90),
+        [Signal.Fan] = new("Fan 1", "RPM", "fan", "#64AEFF", 600, 1800),
         [Signal.CoreV] = new("CPU core", "V", "cpu", "#FFD165", .6, 1.6, 3),
         [Signal.V12] = new("+12 V", "V", "plug", "#53DBEB", 11.4, 12.6, 3),
         [Signal.V5] = new("+5 V", "V", "plug", "#A1DA57", 4.7, 5.4, 3),
         [Signal.V33] = new("+3.3 V", "V", "plug", "#DA91FA", 3.1, 3.55, 3),
-        [Signal.Fan2] = new("Fan 5", "RPM", "fan", "#8B91FF", 600, 1800),
+        [Signal.Fan2] = new("Fan 5", "RPM", "fan", "#818CFF", 600, 1800),
         [Signal.Board] = new("Motherboard · sensor 3", "°C", "thermo", "#6BD77B", 20, 110),
-        [Signal.GpuFan] = new("GPU fan", "RPM", "fan", "#FF766C", 1600, 2600),
-        [Signal.Load] = new("CPU usage", "%", "usage", "#FF84B4", 0, 100)
+        [Signal.GpuFan] = new("GPU fan", "RPM", "fan", "#80D1FF", 1600, 2600),
+        [Signal.Load] = new("CPU usage", "%", "usage", "#BEC3CB", 0, 100)
     };
     public static readonly Signal[][] Tables = [
         [Signal.CoreV, Signal.V12, Signal.V5, Signal.V33],
@@ -210,7 +210,7 @@ sealed class Samples(bool prior)
             }
             else if (hotStart >= 0)
             {
-                events.Add(new(hotStart, "High CPU temperature", $"Package reached {hot:0.#} °C", "thermo", "#FF7778", Signal.Heat));
+                events.Add(new(hotStart, "High CPU temperature", $"Package reached {hot:0.#} °C", "thermo", Definitions[Signal.Heat].Color, Signal.Heat));
                 hotStart = -1; hot = 0;
             }
             if (watts >= 253)
@@ -219,16 +219,16 @@ sealed class Samples(bool prior)
             }
             else if (powerStart >= 0)
             {
-                events.Add(new(powerStart, "High CPU power", $"Package reached {power:0.#} W", "bolt", "#69B2FF", Signal.Power));
+                events.Add(new(powerStart, "High CPU power", $"Package reached {power:0.#} W", "bolt", Definitions[Signal.Power].Color, Signal.Power));
                 powerStart = -1; power = 0;
             }
         }
         var rail = Window(Signal.V12).Stats;
-        if (rail.Count > 0) events.Add(new(Now - rail.MinAge, "Lowest +12 V reading", $"{rail.Min:0.000} V · Estimated", "plug", "#69B2FF", Signal.V12));
+        if (rail.Count > 0) events.Add(new(Now - rail.MinAge, "Lowest +12 V reading", $"{rail.Min:0.000} V · Estimated", "plug", Definitions[Signal.V12].Color, Signal.V12));
         var peak = Window(Signal.Heat).Stats;
-        if (peak.Count > 0 && peak.Max < 100) events.Add(new(Now - peak.MaxAge, "Peak CPU temperature", $"{peak.Max:0.#} °C", "thermo", "#FFAC48", Signal.Heat));
+        if (peak.Count > 0 && peak.Max < 100) events.Add(new(Now - peak.MaxAge, "Peak CPU temperature", $"{peak.Max:0.#} °C", "thermo", Definitions[Signal.Heat].Color, Signal.Heat));
         var max = Window(Signal.Power).Stats;
-        if (max.Count > 0 && max.Max < 253) events.Add(new(Now - max.MaxAge, "Peak CPU power", $"{max.Max:0.#} W", "bolt", "#69B2FF", Signal.Power));
+        if (max.Count > 0 && max.Max < 253) events.Add(new(Now - max.MaxAge, "Peak CPU power", $"{max.Max:0.#} W", "bolt", Definitions[Signal.Power].Color, Signal.Power));
         return events.OrderByDescending(e => e.Second).ToArray();
     }
 }

@@ -26,6 +26,10 @@ Stability Checker records the last hour of Windows hardware readings so you can 
 ![CPU temperature, package power and total CPU usage overlaid on the same timeline](docs/images/compare.png)
 
 
+The overview uses red for CPU temperature, green for CPU power, gray for total CPU usage, orange for GPU temperature and blue for fan speed. The small blue and red dots still mark minimum and maximum readings.
+
+![Five synchronized readings with matching card borders, lines and values](docs/images/compare-all.png)
+
 ## Rewind the timeline
 
 Drag the **Timeline** handle below the chart or click a point on the graph. When both recordings are available, the left segment covers **Before restart** and the right segment covers **Current session**. Each has its own time scale. Drag across the break to skip the unrecorded interval. The chart, statistics and CSV export use the selected session. The cards and the **Selected** column show the readings for that second. Switch sensors to compare them at the same time. The 5- and 15-minute charts follow the selection, while the cards and table keep their one-hour ranges.
@@ -87,7 +91,7 @@ dotnet run --project src/StabilityChecker.Desktop -c Release --no-build
 To run the checks and build the self-contained Windows installer and update feed, use a fresh version number for each release.
 
 ```powershell
-./scripts/Pack.ps1 -Version 1.0.5
+./scripts/Pack.ps1 -Version 1.0.6
 ```
 
 Publish the three files from `artifacts/releases/<version>/` together in the same GitHub release. Users only need the setup EXE. Velopack reads `releases.win.json` and downloads the matching full `.nupkg` for in-app updates.
