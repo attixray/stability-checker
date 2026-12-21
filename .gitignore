@@ -1,0 +1,14 @@
+**/bin/
+**/obj/
+.vs/
+.idea/
+artifacts/
+*.user
+*.suo
+*.sqlite*
+*.csv
+*.db
+*.log
+*.dmp
+*.lnk
+.DS_Store

@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/StabilityChecker.Desktop/StabilityChecker.Desktop.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/StabilityChecker.Checks/StabilityChecker.Checks.csproj" />
+  </Folder>
+</Solution>

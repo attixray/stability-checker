@@ -1,0 +1,74 @@
+# Stability Checker
+
+Stability Checker records the last hour of Windows hardware readings so you can look back after a restart. Follow CPU temperature and power, fan speeds, GPU temperature and voltages in the system tray or on a live chart. Select a minimum or maximum to see exactly when it happened.
+
+**[Download the Windows x64 installer](https://github.com/attixray/stability-checker/releases/latest/download/StabilityChecker-win-Setup.exe)** · [Release notes](https://github.com/attixray/stability-checker/releases/latest) · [MIT license](LICENSE)
+
+![Stability Checker showing an hour of CPU temperature, power and fan activity, with recent events and voltage readings](docs/images/overview.png)
+
+*All screenshots use simulated readings.*
+
+## First recording
+
+1. Run `StabilityChecker-win-Setup.exe`. The app installs for the current Windows user and includes the .NET runtime. The app and installer are unsigned.
+2. Open **Settings**. For additional CPU and motherboard sensors, choose **Install PawnIO** if offered. The app downloads the signed [PawnIO installer](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0) and checks its SHA-256 digest. Approve the installation in Windows, then choose **Enable sensors** to start the elevated reader for this session. Available sensors depend on your hardware and permissions.
+3. Turn on **Start at sign-in** and leave **When closing → Hide to tray** selected. The dashboard starts in the notification area after you sign in. Click its icon to reopen it. The built-in recorder runs while the app is open or in the tray. Enable elevated sensor access again after restarting the app if needed.
+4. After a reboot, open **Current session → Before restart**. This view becomes available once a recording exists from the previous boot. It can contain readings from a normal shutdown or an unexpected restart.
+
+## Investigate a reading
+
+In **Min & Max**, select **5 min**, **15 min** or **60 min**. Blue dots mark the lowest reading and red dots mark the highest. Select a value or its timestamp to locate the first occurrence on the chart. Missing measurements appear as gaps and are excluded from calculations.
+
+![Min and Max view with timestamps for the lowest and highest values across twelve sensors](docs/images/ranges.png)
+
+| Action | What to look for |
+| --- | --- |
+| Select a card or sensor row | The chart follows the selected signal. The overview cards and sensor table summarize the available portion of the last hour. |
+| Open **Event log** | Inspect high CPU temperature or power, missing temperature samples and the lowest estimated +12 V reading. The 100 °C and 253 W markers are fixed reference points. |
+| Choose **Pause view** | Freeze the display while recording continues. Press **Ctrl+Space** to resume. |
+| Choose **Export CSV** | Save the session readings or export interval extrema and their timestamps from **Min & Max**. Timestamps include the UTC offset. |
+| Hover over the tray icon | Read the current CPU temperature and power alongside their one-hour minimums and maximums. Right-click for settings, pause and exit. |
+
+Values marked **EST** are estimates. On the Gigabyte B760 DS3H DDR4 with an IT8689E chip, unlabelled voltage channels use estimated divider ratios. One-second samples can miss brief voltage drops. These readings alone cannot identify the cause of a reboot.
+
+<details>
+<summary>More screenshots</summary>
+
+**Event log**
+
+![Event log with a voltage minimum and coincident CPU temperature and power peaks](docs/images/events.png)
+
+**Light theme**
+
+![Light theme with the estimated +12 V line and its minimum and maximum markers](docs/images/light.png)
+
+</details>
+
+## Local storage and updates
+
+The built-in recorder samples approximately once per second. It keeps up to an hour from the current boot and the last available hour from the preceding boot in `%LocalAppData%\StabilityChecker.Data\sensors.sqlite`. Settings and sensor data stay on the PC. Uninstalling the app leaves the recordings in place.
+
+If you already use a compatible background recorder, **Settings → Data source → Choose file** opens its SQLite database read-only. **Auto** restores discovery. When the status bar shows **Background recorder**, that process manages recording, permissions and retention separately.
+
+Choose **Settings → Updates → Check for updates** to check GitHub Releases. If a newer version is available, choose **Apply & restart** to download it and restart the app. Monitoring works offline. Update checks and the optional driver download require internet access.
+
+## Build from source
+
+Use Windows x64, the .NET 10 SDK and PowerShell 7. Run these commands from the repository root.
+
+```powershell
+dotnet restore StabilityChecker.slnx
+dotnet build StabilityChecker.slnx -c Release --no-restore
+dotnet run --project tests/StabilityChecker.Checks -c Release --no-build
+dotnet run --project src/StabilityChecker.Desktop -c Release --no-build
+```
+
+To run the checks and build the self-contained Windows installer and update feed, use a fresh version number for each release.
+
+```powershell
+./scripts/Pack.ps1 -Version 1.0.2
+```
+
+Publish the three files from `artifacts/releases/<version>/` together in the same GitHub release. Users only need the setup EXE. Velopack reads `releases.win.json` and downloads the matching full `.nupkg` for in-app updates.
+
+[MIT license](LICENSE) · [Third-party notices](docs/ThirdParty.md)

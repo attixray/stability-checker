@@ -1,0 +1,379 @@
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Platform.Storage;
+using Avalonia.Controls.Primitives;
+using Avalonia.Styling;
+using System.Text;
+using Prefs = StabilityChecker.Desktop.Settings;
+namespace StabilityChecker.Desktop;
+
+sealed partial class Dashboard : Window
+{
+    readonly Samples current = new(false), previous = new(true);
+    Samples data;
+    readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
+    readonly List<Action> updates = [];
+    readonly bool renderOnly;
+    SensorStore store;
+    string? customFile;
+    bool fetching, disposed;
+    string problem = "";
+    string Status => data.Prior ? (data.Count == 0 ? "No recording" : "Saved session") : paused ? "View paused" : problem != "" ? "Disconnected" :
+        current.Count == 0 ? "Connecting" : !Fresh ? "Stale" : MissingBoard ? "Partial data" : "Live";
+    bool Fresh => current.Count > 0 && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - current.LastMs is >= -2000 and < 5500;
+    bool MissingBoard => !double.IsFinite(current.Get(Signal.Heat, current.Now)) || !double.IsFinite(current.Get(Signal.CoreV, current.Now));
+    string StatusColor => data.Prior ? Quiet : paused ? "#F4B94E" : problem != "" ? Hot : Fresh && !MissingBoard ? Good : "#F4B94E";
+    enum View { Overview, Extremes, Events }
+    View page;
+    bool paused;
+    int minutes = 60, group;
+    int? pinned;
+    Signal selected = Signal.Heat;
+    string panel = "", notice = "";
+    DateTime noticeUntil;
+    public Dashboard(SensorStore source, Prefs prefs, bool render = false)
+    {
+        store = source; data = current; renderOnly = render;
+        Light = prefs.Light; Accent = prefs.Accent; closeToTray = prefs.CloseToTray; customFile = prefs.Database;
+        Title = "Stability Checker"; Width = 1120; Height = 804; MinWidth = 960; MinHeight = 708;
+        FontFamily = new FontFamily("Segoe UI");
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        SystemDecorations = SystemDecorations.None; CanResize = true;
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) { panel = ""; pinned = null; Rebuild(); e.Handled = true; }
+            if (e.Key == Key.Space && e.KeyModifiers == KeyModifiers.Control) { Pause(); e.Handled = true; }
+        };
+        timer.Tick += (_, _) => Refresh();
+        Opened += (_, _) => StartMonitoring();
+        Closed += (_, _) => { disposed = true; timer.Stop(); tray?.Dispose(); store.Dispose(); };
+        Rebuild();
+    }
+    internal void StartMonitoring()
+    {
+        if (renderOnly || disposed || tray != null) return;
+        InitTray();
+        timer.Start();
+        Refresh();
+    }
+    void Apply(Batch b)
+    {
+        if (b.Reset) { current.Replace(b.Boot, b.Frames); pinned = null; }
+        else current.Append(b.Frames);
+        if (b.Before != null) previous.Replace(b.PriorBoot, b.Before);
+    }
+    async void Refresh()
+    {
+        if (fetching || disposed || renderOnly) return;
+        fetching = true;
+        string oldStatus = Status;
+        bool first = current.Count == 0;
+        var active = store;
+        try
+        {
+            var b = current.Boot; var t = current.LastMs; var p = previous.Boot;
+            if (!paused || !active.External)
+            {
+                var batch = await Task.Run(() => active.Poll(b, t, p));
+                if (disposed || active != store) return;
+                if (!paused) Apply(batch);
+                problem = "";
+            }
+        }
+        catch (Exception ex) { problem = ex is FileNotFoundException ? "Recorder file not found. Open Settings." : "Cannot read sensor data. Check Settings."; }
+        finally { fetching = false; }
+        if (disposed) return;
+        if (notice != "" && DateTime.UtcNow >= noticeUntil) notice = "";
+        if (pinned.HasValue && pinned.Value < data.First) { pinned = null; Rebuild(); }
+        else if (oldStatus != Status || (first && current.Count > 0)) Rebuild();
+        else foreach (var update in updates) update();
+        SetTray();
+    }
+    void Remember()
+    {
+        if (!renderOnly && !new Prefs(Light, Accent, closeToTray, customFile).Save())
+        {
+            notice = "Could not save preferences"; noticeUntil = DateTime.UtcNow.AddSeconds(5);
+        }
+    }
+    void Update(Action fn) { updates.Add(fn); fn(); }
+    TextBlock Changing(Func<string> fn, double size = 13, string? color = null, int weight = 400)
+    {
+        var t = Text("", size, color, weight); Update(() => t.Text = fn()); return t;
+    }
+    void Pause() { paused = !paused; pinned = null; panel = ""; SetTray(); Rebuild(); if (!paused) Refresh(); }
+    void SelectMetric(Signal s, int? anchor = null)
+    {
+        page = View.Overview; selected = s; pinned = anchor; panel = "";
+        if (anchor.HasValue) minutes = 60;
+        Rebuild();
+    }
+    void Toggle(string name) { panel = panel == name ? "" : name; Rebuild(); }
+    void Rebuild()
+    {
+        updates.Clear();
+        RequestedThemeVariant = Light ? ThemeVariant.Light : ThemeVariant.Dark;
+        Background = B(Bg);
+        var root = new Grid();
+        Control body = data.Prior && data.Count == 0 ? NoPrevious() : page switch { View.Extremes => Extremes(), View.Events => History(), _ => Overview() };
+        root.Children.Add(Row("44,57,*,40", TitleBar(), Toolbar(), body, Footer()));
+        if (panel != "") root.Children.Add(Overlay());
+        AddResizeHandles(root);
+        Content = Box(root, Bg, 0, Line);
+    }
+    void AddResizeHandles(Grid g)
+    {
+        if (WindowState == WindowState.Maximized) return;
+        foreach (var (edge, cur, hor, ver) in new[]{
+            (WindowEdge.West,StandardCursorType.SizeWestEast,HorizontalAlignment.Left,VerticalAlignment.Stretch),
+            (WindowEdge.East,StandardCursorType.SizeWestEast,HorizontalAlignment.Right,VerticalAlignment.Stretch),
+            (WindowEdge.North,StandardCursorType.SizeNorthSouth,HorizontalAlignment.Stretch,VerticalAlignment.Top),
+            (WindowEdge.South,StandardCursorType.SizeNorthSouth,HorizontalAlignment.Stretch,VerticalAlignment.Bottom),
+            (WindowEdge.SouthEast,StandardCursorType.BottomRightCorner,HorizontalAlignment.Right,VerticalAlignment.Bottom),
+            (WindowEdge.SouthWest,StandardCursorType.BottomLeftCorner,HorizontalAlignment.Left,VerticalAlignment.Bottom),
+            (WindowEdge.NorthEast,StandardCursorType.TopRightCorner,HorizontalAlignment.Right,VerticalAlignment.Top),
+            (WindowEdge.NorthWest,StandardCursorType.TopLeftCorner,HorizontalAlignment.Left,VerticalAlignment.Top)
+        })
+        {
+            var b = Box(); b.HorizontalAlignment = hor; b.VerticalAlignment = ver; b.Cursor = new(cur);
+            bool corner = hor != HorizontalAlignment.Stretch && ver != VerticalAlignment.Stretch;
+            if (hor != HorizontalAlignment.Stretch) b.Width = corner ? 8 : 4;
+            if (ver != VerticalAlignment.Stretch) b.Height = corner ? 8 : 4;
+            b.PointerPressed += (_, e) => { if (e.GetCurrentPoint(b).Properties.IsLeftButtonPressed) BeginResizeDrag(edge, e); };
+            g.Children.Add(b);
+        }
+    }
+    void MaximizeOrRestore()
+    {
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+        Rebuild();
+    }
+    Control TitleBar()
+    {
+        var badge = Text(Program.Version, 11, Quiet, 500);
+        var title = Box(H(10, Mark(24), Text("Stability Checker", 16, Fg, 600), badge), pad: new Thickness(16, 0, 0, 0));
+        title.PointerPressed += (_, e) =>
+        {
+            if (!e.GetCurrentPoint(title).Properties.IsLeftButtonPressed) return;
+            if (e.ClickCount == 2) MaximizeOrRestore(); else BeginMoveDrag(e);
+        };
+        Border Caption(string key, string alt, Action click)
+        {
+            var b = Tap(Box(UI.Icon(key, key == "gear" ? 19 : 16, key == "gear" ? Sub : Fg)), click, alt, key == "close" ? "#B43740" : Hover);
+            b.Width = 45; return b;
+        }
+        var buttons = Col("46,1,45,45,45", Caption("gear", "Settings", () => Toggle("settings")), Rule(true),
+            Caption("min", "Minimize", () => WindowState = WindowState.Minimized),
+            Caption(WindowState == WindowState.Maximized ? "restore" : "max", "Maximize or restore", MaximizeOrRestore),
+            Caption("close", "Exit Stability Checker", () => Close()));
+        return Box(Col("*,Auto", title, buttons), Bar);
+    }
+    Control Toolbar()
+    {
+        Control Tab(string name, string icon, bool active, Action go)
+        {
+            var c = active ? Ink : Sub;
+            var tab = Tap(Box(Row("*,2", H(8, UI.Icon(icon, 17, c), Text(name, 14, c, 600)).Pad(5), Box(fill: active ? Ink : null))), go);
+            tab.Height = 47; return tab;
+        }
+        void Open(View view) { page = view; pinned = null; panel = ""; Rebuild(); }
+        var tabs = H(18, Tab("Overview", "home", page == View.Overview, () => Open(View.Overview)),
+            Tab("Min & Max", "peak", page == View.Extremes, () => Open(View.Extremes)),
+            Tab("Event log", "history", page == View.Events, () => Open(View.Events)));
+        var session = Tap(Box(H(10, UI.Icon(data.Prior ? "history" : "time", 16), Text(data.Prior ? "Before restart" : "Current session", 13, Fg, 500), UI.Icon("down", 14)), Card, 6, Line, new(12, 0)), () => Toggle("sessions"), "Choose a recording session");
+        session.Height = 34;
+        var tools = H(9, session);
+        if (!data.Prior) tools.Children.Add(UI.Button(paused ? "play" : "pause", paused ? "Resume" : "Pause view", Pause, false, "Freeze the view without interrupting collection (Ctrl+Space)"));
+        tools.Children.Add(UI.Button("export", "Export CSV", async () => await SaveSamples(), true,
+            page == View.Extremes ? "Export minima, maxima and their times for this range" : "Export recorded sensor data"));
+        return Col("*,Auto", tabs, tools).Pad(18);
+    }
+    async Task SaveSamples()
+    {
+        if (renderOnly) return;
+        if (data.Count == 0) { notice = "No readings to export"; noticeUntil = DateTime.UtcNow.AddSeconds(4); Rebuild(); return; }
+        try
+        {
+            bool peaks = page == View.Extremes;
+            var csv = peaks ? data.ExportExtremes(minutes) : data.Export();
+            var dest = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = peaks ? "Export sensor minima and maxima" : "Export readings",
+                SuggestedFileName = peaks ? $"StabilityChecker-min-max-{minutes}min-{data.CsvName}.csv" : $"StabilityChecker-{data.CsvName}.csv",
+                DefaultExtension = "csv",
+                FileTypeChoices = [new("CSV file") { Patterns = ["*.csv"] }]
+            });
+            if (dest == null) return;
+            await using (var stream = await dest.OpenWriteAsync())
+            {
+                if (stream.CanSeek) stream.SetLength(0);
+                await using var writer = new StreamWriter(stream, new UTF8Encoding(true));
+                await writer.WriteAsync(csv);
+            }
+            notice = "CSV saved";
+        }
+        catch (Exception) { notice = "Export failed. Try another location."; }
+        noticeUntil = DateTime.UtcNow.AddSeconds(5);
+        Rebuild();
+    }
+    Control Footer()
+    {
+        var stateDot = Dot(StatusColor, 8);
+        Update(() => stateDot.Background = B(StatusColor));
+        var status = H(7, stateDot, Changing(() => Status, 12.5, Fg, 600), Rule(true).Pad(5),
+            Text(store.SourceName, 12, Sub), Text("·", 12, Quiet), Changing(() => data.DateLabel, 12, Sub),
+            Changing(() => data.Time(data.Now), 12, Sub));
+        status.Tip(store.Database);
+        var notes = Changing(() => notice != "" ? notice : problem != "" ? problem : (!store.External && MissingBoard ? "Check sensor access in Settings" : ""), 12, problem == "" ? Sub : Hot, 500).Middle();
+        var tr = Tap(Box(H(7, UI.Icon("tray", 16), Text("Quick view", 12, Sub, 500)), radius: 5, pad: new(7, 5)), () => Toggle("tray"), "Show compact CPU readings");
+        var min = Tap(Box(H(7, UI.Icon("down", 14), Text("Hide to tray", 12, Sub, 500)), radius: 5, pad: new(7, 5)), HideToTray, "Hide this window and keep Stability Checker in the notification area");
+        return Col("Auto,*,Auto", status, notes, H(8, tr, Rule(true), min)).Pad(18);
+    }
+    Control Overview()
+    {
+        var cards = Col("*,12,*,12,*,12,*", MetricCard(Signal.Heat), new Border(), MetricCard(Signal.Power), new Border(), MetricCard(Signal.Gpu), new Border(), MetricCard(Signal.Fan));
+        var graphRow = Col("2.14*,14,*", Chart(), new Border(), Activity());
+        var result = Row("120,14,*,14,0.85*", cards, new Border(), graphRow, new Border(), Table());
+        result.RowDefinitions[4].MaxHeight = 220;
+        result.Margin = new(18, 6, 18, 0); return result;
+    }
+    Control MetricCard(Signal s)
+    {
+        var m = Samples.Definitions[s];
+        string color = s == Signal.Heat ? Ink : Tone(m.Color);
+        bool active = s == selected;
+        var currentNumber = Changing(() => m.Number(data.Get(s, data.Now)), 30, Fg, 600);
+        var unit = Text(m.Unit, 15, Sub, 500); unit.Margin = new(0, 8, 0, 0);
+        var spark = new TracePlot(data, s, spark: true) { Height = 39, VerticalAlignment = VerticalAlignment.Center };
+        Update(spark.InvalidateVisual);
+        Control CardValue(bool min)
+        {
+            var c = min ? MinColor : MaxColor;
+            return Col("Auto,*", H(5, Dot(c, 7), Text(min ? "Min" : "Max", 12, Sub),
+                Changing(() => m.Format(min ? data.Window(s).Stats.Min : data.Window(s).Stats.Max), 12.5, Fg, 600)),
+                Changing(() => min ? data.MinTime(data.Window(s).Stats) : data.MaxTime(data.Window(s).Stats), 12, Sub).Right());
+        }
+        var card = Row("21,*,18,18",
+            H(8, UI.Icon(m.Icon, 18, color), Text(m.Name, 13.5, active ? Fg : Sub, 600)),
+            Col("Auto,12,*", H(6, currentNumber, unit), new Border(), spark),
+            CardValue(true), CardValue(false));
+        var fill = Accent == "#FF983F" ? (Light ? "#FFF9F2" : "#2A231F") : Tint(Accent, 25);
+        var box = Box(card, active ? fill : Card, 9, active ? Ink : Line, new(15, 11, 15, 10));
+        return Tap(box, () => SelectMetric(s), "Show " + m.Name.ToLowerInvariant() + " history · Card min and max cover 60 min", active ? Tint(Accent, 44) : Hover);
+    }
+    Control Segments(string[] items, int active, Action<int> change)
+    {
+        var h = H(1);
+        for (int i = 0; i < items.Length; i++)
+        {
+            int index = i;
+            var chip = Tap(Box(Text(items[i], 12.5, i == active ? Ink : Sub, i == active ? 600 : 400).Middle(), i == active ? Tint(Accent, Light ? (byte)38 : (byte)33) : null, 4,
+                pad: new Thickness(11, 0)), () => change(index), null, i == active ? Tint(Accent, 54) : Hover);
+            chip.Height = 25; h.Children.Add(chip);
+        }
+        var border = Box(h, Light ? "#F3F5F8" : "#15171B", 6, Line, new(2)); border.VerticalAlignment = VerticalAlignment.Center;
+        return border;
+    }
+    Control RangePicker() => Segments(["5 min", "15 min", "60 min"], minutes == 5 ? 0 : minutes == 15 ? 1 : 2,
+        i => { minutes = new[] { 5, 15, 60 }[i]; pinned = null; Rebuild(); });
+    Control Chart()
+    {
+        var m = Samples.Definitions[selected];
+        var plot = new TracePlot(data, selected, minutes, false, pinned); Update(plot.InvalidateVisual);
+        var header = H(9, UI.Icon("pulse", 20, selected == Signal.Heat ? Ink : Tone(m.Color)), Text(m.Name, 16, Fg, 600));
+        if (Samples.Estimated(selected))
+            header.Children.Add(Box(Text("EST", 10, Sub, 600), Hover, 4, Line, new(5, 1)).Tip("Estimated voltage from a board sensor"));
+        var head = Col("*,Auto", header, RangePicker()).Pad(17);
+        var stat = data.StatsFor(selected, minutes);
+        Update(() => stat = data.StatsFor(selected, minutes));
+        Control ChartExtreme(bool min)
+        {
+            var color = min ? MinColor : MaxColor;
+            return H(5, Dot(color, 7), Text(min ? "Min" : "Max", 12, Sub),
+                Changing(() => m.Format(min ? stat.Min : stat.Max), 12.5, color, 600),
+                Changing(() => min ? data.MinTime(stat) : data.MaxTime(stat), 11.5, Sub));
+        }
+        var summary = H(12, ChartExtreme(true), ChartExtreme(false),
+            H(5, Text("Avg", 12, Quiet), Changing(() => m.Format(stat.Mean), 12, Fg, 600)));
+        var key = H(7, Box(fill: Tint("#F7B54D", 105), radius: 1).Middle(), Changing(() => string.Format("{0} missing", data.Length(minutes) - stat.Count), 12, Sub));
+        key.Children[0].Width = 9; key.Children[0].Height = 11;
+        Update(() => key.IsVisible = stat.Count < data.Length(minutes));
+        var foot = Col("*,Auto", summary, key).Pad(18);
+        return Box(Row("50,*,1,38", head, plot.Pad(7), Rule(), foot), Card, 9, Line);
+    }
+    Control EventLine(Incident e, bool expanded = false)
+    {
+        var c = Tone(e.Color);
+        var symbol = Box(UI.Icon(e.Icon, 18, c), Tint(e.Color, 28), 7).Middle(); symbol.Width = 32; symbol.Height = 32;
+        var title = V(3, Text(e.Title, 13.5, Fg, 600), Text(e.Detail, 12, Sub));
+        var ts = Text(data.Time(e.Second), 12, Quiet, 500);
+        Control content = expanded ?
+            Col("105,40,*,170,80", ts, symbol, title, Text(Samples.Definitions[e.Channel].Name, 13, Sub), H(6, Text("Inspect", 12, Ink), UI.Icon("right", 14, Ink))) :
+            Col("33,11,*,Auto", symbol, new Border(), title, ts);
+        return Tap(Box(content, pad: new Thickness(15, 0)), () => SelectMetric(e.Channel, e.Second), "Inspect this event on the graph");
+    }
+    Control Activity()
+    {
+        var see = Tap(Box(H(5, Text("View all", 12.5, Ink, 600), UI.Icon("arrow", 15, Ink)), radius: 5, pad: new(5, 4)), () => { page = View.Events; Rebuild(); });
+        var title = Col("*,Auto", Text("Recent events", 16, Fg, 600), see).Pad(16);
+        return Box(Row("46,*", title, EventList(false)), Card, 9, Line);
+    }
+    Control EventList(bool all)
+    {
+        Border host = Box();
+        Incident[]? shown = null;
+        Update(() =>
+        {
+            var rows = data.Events().Take(all ? int.MaxValue : 4).ToArray();
+            if (shown != null && rows.SequenceEqual(shown)) return;
+            shown = rows;
+            if (rows.Length == 0) { host.Child = Text("No events in this session", 13, Sub).Middle(); return; }
+            var parts = new List<Control>(); string shape = "";
+            foreach (var item in rows)
+            {
+                parts.Add(Rule().Pad(15)); parts.Add(EventLine(item, all));
+                shape += all ? "1,58," : "1,*,";
+            }
+            if (!all) for (int j = rows.Length; j < 4; j++) { shape += "*,"; parts.Add(new Border()); }
+            host.Child = Row(shape.TrimEnd(','), parts.ToArray());
+        });
+        return host;
+    }
+    Control NoPrevious()
+    {
+        var view = Box(V(15, UI.Icon("history", 32, Sub), Text("No previous session yet", 20, Fg, 600).Middle(),
+            Text("The last recorded hour will appear here after your next restart.", 14, Sub).Middle(),
+            UI.Button("back", "Current session", () => { data = current; panel = ""; Rebuild(); }, true).Middle()).Middle(), Card, 9, Line);
+        view.Margin = new(18, 6, 18, 0); return view;
+    }
+    Control Table()
+    {
+        var top = Col("*,Auto", H(9, UI.Icon("table", 18, Ink), Text("Sensor readings", 16, Fg, 600)),
+            Segments(["Voltages", "Cooling", "Processors"], group, i => { group = i; Rebuild(); })).Pad(16);
+        const string cols = "2.1*,1.6*,1*,1*,2.05*,2.05*";
+        Control header = Col(cols, Text("Sensor", 12, Sub), Text("Last 60 min", 12, Sub), Text(data.Prior ? "Last" : "Current", 12, Sub).Right(),
+            Text("Average", 12, Sub).Right(), ExtremeHeader(true, true), ExtremeHeader(false, true)).Pad(18);
+        var items = new List<Control> { top, Box(header, Light ? "#F1F4F7" : "#191C20") };
+        var specs = "48,27";
+        foreach (Signal s in Samples.Tables[group])
+        {
+            var m = Samples.Definitions[s]; var color = s == Signal.Heat ? Ink : Tone(m.Color);
+            var spark = new TracePlot(data, s, spark: true) { Height = 22, MaxWidth = 166, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center };
+            Update(spark.InvalidateVisual);
+            var label = H(8, Dot(color, 7), Text(m.Name, 13, Fg, 500));
+            if (Samples.Estimated(s)) label.Children.Add(Box(Text("EST", 9.5, Sub, 600), Hover, 4, Line, new(5, 1)).Tip("Estimated from a board sensor. Not a calibrated PSU measurement."));
+            var cells = Col(cols, label, spark, Changing(() => m.Format(data.Get(s, data.Now)), 13, Fg, 600).Right(),
+                Changing(() => m.Format(data.Window(s).Stats.Mean), 13, Sub).Right(),
+                ExtremeCell(s, () => data.Window(s).Stats, true, 60, true),
+                ExtremeCell(s, () => data.Window(s).Stats, false, 60, true));
+            specs += ",1,*"; items.Add(Rule()); items.Add(Tap(Box(cells.Pad(18), selected == s ? Tint(Accent, 18) : null), () => SelectMetric(s)));
+        }
+        return Box(Row(specs, items.ToArray()), Card, 9, Line);
+    }
+    Control History()
+    {
+        var header = Col("*,Auto", Text("Event log", 18, Fg, 600), Text(data.DateLabel + "  ·  " + (data.Prior ? "Before restart" : "Current session"), 12, Sub)).Pad(18);
+        var columns = Box(Col("105,40,*,170,80", Text("Time", 12, Sub), new Border(), Text("Event", 12, Sub), Text("Sensor", 12, Sub), new Border()).Pad(15), Bg);
+        var list = new ScrollViewer { Content = EventList(true) };
+        var box = Box(Row("52,30,*", header, columns, list), Card, 9, Line); box.Margin = new(18, 6, 18, 0); return box;
+    }
+}

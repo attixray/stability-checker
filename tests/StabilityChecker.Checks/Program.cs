@@ -1,0 +1,82 @@
+using StabilityChecker.Desktop;
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+
+CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
+SQLitePCL.Batteries_V2.Init();
+static void Assert(bool ok, string name) { if (!ok) throw new InvalidOperationException(name); }
+static string Json(double? v) => JsonSerializer.Serialize(new { CPU_Package_C = v, CPU_Core_V = 1.25, Rail_12V_est_V = v is null ? null : v / 10 });
+using var temp = new PrivateStore();
+string dbpath = Path.Combine(temp.Root, "fixture.sqlite");
+long start = DateTimeOffset.Parse("2025-11-18T23:59:50.123+01:00").ToUnixTimeMilliseconds();
+void Insert(SqliteConnection db, long id, int second, double? value)
+{
+    using var q = db.CreateCommand();
+    q.CommandText = "INSERT INTO samples VALUES($t,$b,$stamp,$d)";
+    var when = DateTimeOffset.FromUnixTimeMilliseconds(start + second * 1000L).ToOffset(TimeSpan.FromHours(1));
+    q.Parameters.AddWithValue("$t", when.ToUnixTimeMilliseconds());
+    q.Parameters.AddWithValue("$b", id); q.Parameters.AddWithValue("$stamp", when.ToString("o"));
+    q.Parameters.AddWithValue("$d", Json(value));
+    q.ExecuteNonQuery();
+}
+using (var writer = SensorStore.Open(dbpath, false))
+{
+    using var q = writer.CreateCommand();
+    q.CommandText = "CREATE TABLE samples(t INTEGER PRIMARY KEY, boot INTEGER, stamp TEXT,data TEXT); CREATE TABLE boots(which TEXT PRIMARY KEY,boot INTEGER); INSERT INTO boots VALUES('current',2),('previous',1);";
+    q.ExecuteNonQuery();
+    Insert(writer, 1, -6000, 51); Insert(writer, 1, -5999, 54);
+    Insert(writer, 2, 0, 45); Insert(writer, 2, 1, null); Insert(writer, 2, 4, 0); Insert(writer, 2, 10, 100);
+    using var source = new SensorStore(dbpath);
+    var first = source.Poll(-1, 0, -1);
+    Assert(first.Reset && first.PriorBoot == 1 && first.Before?.Length == 2 && first.Frames.Length == 4, "Independent pre-restart data");
+    var previous = new Samples(true); previous.Replace(first.PriorBoot, first.Before!);
+    var live = new Samples(false); live.Replace(first.Boot, first.Frames);
+    Assert(previous.Get(Signal.Heat, previous.Now) == 54 && live.Count == 11, "Gap alignment");
+    var stats = live.Window(Signal.Heat).Stats;
+    Assert(stats.Count == 3 && stats.Min == 0 && stats.Max == 100 && live.MinTime(stats) == "23:59:54" && live.MaxTime(stats) == "00:00:00", "Midnight, missing samples and true zero");
+    Assert(live.Events().Any(x => x.Title == "Temperature gap"), "Gap event");
+    Insert(writer, 2, 11, 100);
+    var next = source.Poll(first.Boot, live.LastMs, first.PriorBoot);
+    Assert(!next.Reset && next.Before == null && next.Frames.Length == 1, "Incremental WAL read");
+    live.Append(next.Frames);
+    Assert(live.StatsFor(Signal.Heat, 5).MaxAge == 1, "First occurrence of tied peak");
+    Assert(live.Export().Trim().Split('\n').Length == 6, "Raw export does not create samples");
+    Assert(live.ExportExtremes(5).Contains("2025-11-19T00:00:00.123+01:00"), "Export preserves timestamp");
+    Assert(double.IsNaN(live.StatsFor(Signal.Fan, 60).Min), "Missing fan never becomes zero");
+    q.CommandText = "UPDATE boots SET boot=boot+1"; q.ExecuteNonQuery();
+    Insert(writer, 3, 20000, 38);
+    var after = source.Poll(first.Boot, live.LastMs, first.PriorBoot);
+    Assert(after.Boot == 3 && after.Reset && after.Before?.Length == 5 && after.Frames.Length == 1, "Restart rollover");
+    Console.WriteLine("OK  Two sessions, timestamp offsets, gaps, real zeros, WAL refresh, ties, CSV and boot rollover");
+}
+var test = new Samples(false);
+var original = DateTimeOffset.Now.AddMinutes(-65);
+test.Replace(11, Enumerable.Range(0, 3900).Select(n =>
+{
+    var ts = original.AddSeconds(n);
+    return new Reading(ts.ToUnixTimeMilliseconds(), ts, Enumerable.Repeat((double)n, 12).ToArray());
+}));
+Assert(test.Count == 3600 && test.StatsFor(Signal.Heat, 60).Min == 300 && test.StatsFor(Signal.Heat, 15).Min == 3000 && test.StatsFor(Signal.Heat, 5).Min == 3600, "Window boundaries");
+Console.WriteLine("OK  Exact 5, 15 and 60 minute ranges");
+if (args.Contains("--native"))
+{
+    string local = Path.Combine(temp.Root, "local.sqlite");
+    using (var capture = new NativeRecorder(local))
+    {
+        capture.Tick(); Thread.Sleep(1100); capture.Tick();
+        using var store = new SensorStore(local);
+        var r = store.Poll(-1, 0, -1);
+        Assert(r.Frames.Length == 2 && r.Frames[^1].Values.Any(double.IsFinite), "Local recorder readings");
+        Console.WriteLine("OK  Isolated local recorder, available channels: " + string.Join(", ", Samples.Keys.Where((_, i) => double.IsFinite(r.Frames[^1].Values[i]))));
+    }
+}
+sealed class PrivateStore : IDisposable
+{
+    public readonly string Root = Directory.CreateTempSubdirectory("StabilityChecker-Tests-").FullName;
+    public void Dispose()
+    {
+        foreach (var file in Directory.EnumerateFiles(Root)) File.Delete(file);
+        Directory.Delete(Root);
+    }
+}
