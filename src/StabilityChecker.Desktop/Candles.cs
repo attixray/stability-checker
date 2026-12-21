@@ -2,18 +2,30 @@ namespace StabilityChecker.Desktop;
 
 enum CandleBody { Median, Average, Last }
 
+readonly record struct CandleBand(double Lower, double Upper, double Mark, bool Clipped = false);
+
 readonly record struct Candle(int First, int Last, int Valid, double Open, double High, double Low,
-    double Close, double Median, double Average)
+    double Close, double P25, double Median, double P75, double Average, double StdDev)
 {
-    internal double Body(CandleBody mode) => mode switch
+    internal CandleBand Body(CandleBody mode) => mode switch
     {
-        CandleBody.Median => Median,
-        CandleBody.Average => Average,
-        _ => Close
+        CandleBody.Median => new(P25, P75, Median),
+        CandleBody.Average => new(Math.Max(Low, Average - StdDev), Math.Min(High, Average + StdDev),
+            Average, Average - StdDev < Low || Average + StdDev > High),
+        _ => new(Math.Min(Open, Close), Math.Max(Open, Close), Close)
     };
 
-    // Align to wall-clock boundaries so a new reading does not regroup older candles.
-    // First and Last refer to visible slots. Invalid readings never enter the statistics.
+    // Inclusive percentile (linear interpolation at (N - 1) * p).
+    static double Percentile(ReadOnlySpan<double> sorted, double p)
+    {
+        double index = (sorted.Length - 1) * p;
+        int i = (int)index;
+        double fraction = index - i;
+        return fraction == 0 ? sorted[i] : sorted[i] + fraction * (sorted[i + 1] - sorted[i]);
+    }
+
+    // Only the visible part of each wall-clock interval contributes. Sort a copy
+    // so the time series, raw export, first reading and last reading stay intact.
     internal static List<Candle> Collect(Samples source, Signal signal, int first, int last, int seconds)
     {
         List<Candle> result = [];
@@ -24,19 +36,23 @@ readonly record struct Candle(int First, int Last, int Valid, double Open, doubl
         {
             long bucket = source.Millisecond(i) / duration;
             int begin = i, valid = 0;
-            double sum = 0;
+            double mean = 0, m2 = 0;
             while (i <= last && source.Millisecond(i) / duration == bucket)
             {
                 double v = source.Get(signal, i++);
                 if (!double.IsFinite(v)) continue;
                 values[valid++] = v;
-                sum += v;
+                double delta = v - mean;
+                mean += delta / valid;
+                m2 += delta * (v - mean);
             }
             if (valid == 0) continue;
             double open = values[0], close = values[valid - 1];
-            Array.Sort(values, 0, valid);
-            double median = (values[(valid - 1) / 2] + values[valid / 2]) / 2;
-            result.Add(new(begin, i - 1, valid, open, values[valid - 1], values[0], close, median, sum / valid));
+            var sorted = values.AsSpan(0, valid);
+            sorted.Sort();
+            result.Add(new(begin, i - 1, valid, open, sorted[^1], sorted[0], close,
+                Percentile(sorted, .25), Percentile(sorted, .5), Percentile(sorted, .75),
+                mean, Math.Sqrt(Math.Max(0, m2 / valid))));
         }
         return result;
     }
@@ -53,6 +69,9 @@ static class CandleDrawing
         var outline = new Pen(B(Tint(color, 230)), 1.15);
         var filled = B(Tint(color, overlay ? (byte)128 : (byte)204));
         var hollow = B(Tint(color, 20));
+        var bandFill = B(Tint(color, overlay ? (byte)65 : (byte)95));
+        var mark = new Pen(B(color), 1.8);
+        var contrast = new Pen(B(Tint(Card, 205)), 3.2);
         double spacing = Math.Abs(x(1) - x(0));
         Candle? highlighted = null;
         foreach (var bar in Candle.Collect(data, signal, first, last, seconds))
@@ -60,14 +79,22 @@ static class CandleDrawing
             double left = x(bar.First - first), right = x(bar.Last - first);
             double center = (left + right) / 2;
             double width = Math.Clamp((right - left + spacing) * .67, 2, 22);
-            double a = y(bar.Open), b = y(bar.Body(mode));
-            double top = Math.Min(a, b), bottom = Math.Max(a, b);
+            var band = bar.Body(mode);
+            double top = y(band.Upper), bottom = y(band.Lower), middle = y(band.Mark);
             dc.DrawLine(wick, new(center, y(bar.High)), new(center, top));
             dc.DrawLine(wick, new(center, bottom), new(center, y(bar.Low)));
-            if (bottom - top < 1)
-                dc.DrawLine(outline, new(center - width / 2, top), new(center + width / 2, top));
-            else
-                dc.DrawRectangle(b <= a ? hollow : filled, outline, new Rect(center - width / 2, top, width, bottom - top));
+            if (bottom - top >= 1)
+            {
+                var fill = mode != CandleBody.Last ? bandFill : bar.Close >= bar.Open ? hollow : filled;
+                dc.DrawRectangle(fill, outline, new Rect(center - width / 2, top, width, bottom - top));
+            }
+            if (mode != CandleBody.Last || bottom - top < 1)
+            {
+                var a = new Point(center - width / 2, middle);
+                var b = new Point(center + width / 2, middle);
+                if (bottom - top >= 3) dc.DrawLine(contrast, a, b);
+                dc.DrawLine(mark, a, b);
+            }
             if (minSlot >= bar.First && minSlot <= bar.Last)
                 dc.DrawEllipse(B(MinColor), new Pen(B(Card), 1.3), new Point(center, y(bar.Low)), 3.6, 3.6);
             if (maxSlot >= bar.First && maxSlot <= bar.Last)
@@ -75,7 +102,7 @@ static class CandleDrawing
             if (cursor >= bar.First && cursor <= bar.Last)
             {
                 highlighted = bar;
-                dc.DrawEllipse(B(color), new Pen(B(Card), 1.2), new Point(center, b), 3.6, 3.6);
+                dc.DrawEllipse(B(color), new Pen(B(Card), 1.2), new Point(center, middle), 3.6, 3.6);
             }
         }
         return highlighted;
@@ -85,15 +112,26 @@ static class CandleDrawing
         double x, double limit, double top)
     {
         var m = Samples.Definitions[signal];
+        var band = bar.Body(mode);
+        string Value(double v) => v.ToString(m.Unit == "V" ? "0.####" : "0.##",
+            System.Globalization.CultureInfo.InvariantCulture) + " " + m.Unit;
         var header = Label($"{m.Name}   {data.Time(bar.First)} – {data.Time(bar.Last)}   ·   {bar.Valid} samples",
             Tone(m.Color), 12, FontWeight.SemiBold);
-        var body = Label($"First  {m.Format(bar.Open)}      {mode}  {m.Format(bar.Body(mode))}", Fg, 12);
-        var bounds = Label($"Min  {m.Format(bar.Low)}      Max  {m.Format(bar.High)}", Fg, 12);
-        double width = Math.Max(header.Width, Math.Max(body.Width, bounds.Width)) + 24;
+        var body = Label(mode switch
+        {
+            CandleBody.Median => $"P25  {Value(bar.P25)}    Median  {Value(bar.Median)}    P75  {Value(bar.P75)}",
+            CandleBody.Average => $"Average  {Value(bar.Average)}    SD  {Value(bar.StdDev)}",
+            _ => $"First  {Value(bar.Open)}      Last  {Value(bar.Close)}"
+        }, Fg, 12);
+        var bounds = Label($"Min  {Value(bar.Low)}      Max  {Value(bar.High)}", Fg, 12);
+        var range = mode == CandleBody.Average ? Label($"Body  {Value(band.Lower)} – {Value(band.Upper)}" +
+            (band.Clipped ? "  (clipped to min/max)" : ""), Sub, 11.5) : null;
+        double width = Math.Max(Math.Max(header.Width, range?.Width ?? 0), Math.Max(body.Width, bounds.Width)) + 24;
         double left = Math.Clamp(x + width + 12 <= limit ? x + 12 : x - width - 12, 0, Math.Max(0, limit - width));
-        dc.DrawRectangle(B(Bar), new Pen(B(Line)), new Rect(left, top, width, 69), 7, 7);
-        dc.DrawText(header, new(left + 12, top + 6));
-        dc.DrawText(body, new(left + 12, top + 26));
-        dc.DrawText(bounds, new(left + 12, top + 45));
+        dc.DrawRectangle(B(Bar), new Pen(B(Line)), new Rect(left, top, width, range == null ? 68 : 86), 7, 7);
+        dc.DrawText(header, new(left + 12, top + 5));
+        dc.DrawText(body, new(left + 12, top + 25));
+        dc.DrawText(bounds, new(left + 12, top + 44));
+        if (range != null) dc.DrawText(range, new(left + 12, top + 62));
     }
 }

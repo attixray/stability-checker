@@ -286,7 +286,7 @@ sealed partial class Dashboard : Window
     }
     Control RangePicker() => Segments(["5 min", "15 min", "60 min"], minutes == 5 ? 0 : minutes == 15 ? 1 : 2,
         i => { minutes = new[] { 5, 15, 60 }[i]; Rebuild(); }, 8);
-    CandleBody? candleMode;
+    CandleBody? candleMode = CandleBody.Median;
     CandleBody preferredBody = CandleBody.Median;
     Control ChartControls()
     {
@@ -305,7 +305,13 @@ sealed partial class Dashboard : Window
                 Padding = new(8, 3), VerticalContentAlignment = VerticalAlignment.Center,
                 Background = B(Bg), Foreground = B(Ink), BorderBrush = B(Line)
             };
-            choice.Tip($"Each {minutes} s candle starts at the first reading and ends at the selected value. Hollow rises, filled falls. Wicks show the low and high.");
+            string description = preferredBody switch
+            {
+                CandleBody.Median => "P25–P75 body with the median marked inside.",
+                CandleBody.Average => "Mean ± one population SD, clipped to the low and high. The mark shows the mean.",
+                _ => "First to last reading. Hollow rises, filled falls."
+            };
+            choice.Tip($"{minutes} s candles. {description} Wicks show the low and high.");
             choice.SelectionChanged += (_, _) =>
             {
                 if (choice.SelectedIndex < 0 || preferredBody == (CandleBody)choice.SelectedIndex) return;

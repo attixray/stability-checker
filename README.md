@@ -33,19 +33,21 @@ The overview uses orange for CPU temperature, cyan for CPU power, gray for total
 
 ## Read a candle chart
 
-Choose **Candles** above the graph. The **5 min**, **15 min** and **60 min** views group readings into 5-, 15- and 60-second periods. Each wick spans the minimum and maximum. The body starts at the first valid reading. Choose its other end from the dropdown.
+Stability Checker starts in **Candles → Median**. Each wick reaches the lowest and highest valid readings. The **5 min**, **15 min** and **60 min** views use 5-, 15- and 60-second periods respectively.
 
-| Mode | Body endpoint |
-| --- | --- |
-| **Median** (default) | The middle reading after sorting, or the mean of the two middle readings. Short spikes remain visible in the wick. |
-| **Average** | The arithmetic mean of valid readings in the interval. |
-| **Last** | The final valid reading, as in a conventional open-high-low-close chart. |
+| Mode | Body | Horizontal mark |
+| --- | --- | --- |
+| **Median** (default) | 25th to 75th percentile, the middle half of the readings | Median |
+| **Average** | Mean ± one population standard deviation, clipped to the observed minimum and maximum | Arithmetic mean |
+| **Last** | First to last valid reading. Hollow bodies rise and filled bodies fall. | A dash when the two values coincide |
 
-Hollow bodies rise, filled bodies fall and a dash indicates little or no change. Hover for the interval, sample count and values. In comparison mode, the tooltip describes the topmost sensor with readings in that interval. **Readings** still shows each sensor at the selected second.
+Hover for the interval, sample count, minimum, maximum and mode-specific values. The Average tooltip shows the actual standard deviation and flags a clipped body. In comparison mode, the tooltip describes the topmost sensor with readings in that interval. **Readings** still shows each sensor at the selected second.
 
-Periods follow the clock. At the edges of a chart only the visible portion is included. Missing values are ignored and empty periods stay blank. Switching back to **Line** restores the trace. Recording and raw CSV export keep their original resolution.
+For example, with 55 readings at 40 °C and five at 100 °C, the median and both quartiles are 40 °C. The body collapses to a line at 40 °C while the wick still reaches 100 °C. The mean is 45 °C and the standard deviation is 16.58 °C. The visible Average body runs from 40 °C to 61.58 °C.
 
-![CPU temperature candles with a median body and low and high wicks](docs/images/candles.png)
+Percentiles use linear interpolation at zero-based index `(n - 1) × p` in the sorted readings. Population standard deviation uses all valid readings in the interval, with divisor `n`. Periods follow the clock. At chart edges only visible readings are included. Empty periods stay blank. Select **Line** for the original trace. Raw recording and CSV export keep their original resolution.
+
+![CPU temperature with a P25–P75 body, a median mark and full minimum and maximum wicks](docs/images/candles.png)
 
 
 ## Rewind the timeline
@@ -109,7 +111,7 @@ dotnet run --project src/StabilityChecker.Desktop -c Release --no-build
 To run the checks and build the self-contained Windows installer and update feed, use a fresh version number for each release.
 
 ```powershell
-./scripts/Pack.ps1 -Version 1.0.9
+./scripts/Pack.ps1 -Version 1.0.10
 ```
 
 Publish the three files from `artifacts/releases/<version>/` together in the same GitHub release. Users only need the setup EXE. Velopack reads `releases.win.json` and downloads the matching full `.nupkg` for in-app updates.

@@ -188,9 +188,15 @@ sealed partial class Dashboard
             var st = current.Window(signal).Stats;
             log.Add($"{signal}: {st.Count} valid, {st.Min:F2} to {st.Max:F2}");
         }
+        if (candleMode != CandleBody.Median) throw new Exception("Expected median candles by default");
         Render("overview");
         candleMode = CandleBody.Median;
         Render("candles"); Render("candles-small", 960, 708);
+        candleMode = preferredBody = CandleBody.Average;
+        Render("average", 960, 708);
+        candleMode = preferredBody = CandleBody.Last;
+        Render("last", 960, 708);
+        candleMode = preferredBody = CandleBody.Median;
         selected = Signal.Board; Render("candles-board", 960, 708);
         selected = Signal.Heat; candleMode = null;
         Render("compact-overview", 960, 708);

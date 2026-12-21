@@ -137,14 +137,39 @@ List<Candle> Bars(int seconds, int offset = 0) => Candle.Collect(candleSeries, S
 var bars = Bars(5);
 Assert(bars.Count == 3 && bars[0].Valid == 4 && bars[1].First == candleSeries.First + 10, "Skip empty periods and missing samples");
 Assert(bars[0].Open == 20 && bars[0].Low == 10 && bars[0].High == 80 &&
-    bars[0].Body(CandleBody.Median) == 25 && bars[0].Body(CandleBody.Average) == 35 &&
-    bars[0].Body(CandleBody.Last) == 30, "First, min, max, median, average and last");
+    bars[0].Body(CandleBody.Median) == new CandleBand(17.5, 42.5, 25) &&
+    bars[0].Body(CandleBody.Last) == new CandleBand(20, 30, 30), "Interpolated quartiles and traditional body");
 Assert(bars[1].Median == 25 && bars[1].Low == 0 && bars[1].High == 100 &&
     bars[2].Open == 50 && bars[2].Close == 50 && bars[2].Valid == 1, "Real zero, spike and partial candle");
+Assert(bars[2].StdDev == 0 && bars[2].Body(CandleBody.Median) == new CandleBand(50, 50, 50)
+    && bars[2].Body(CandleBody.Average) == new CandleBand(50, 50, 50), "Single valid reading collapses to a line");
 Assert(Bars(5, 3)[0].Median == 20 && Bars(5, 3)[1] == bars[1], "Moving viewport preserves clock alignment");
 Assert(Bars(15).Count == 2 && Bars(60).Count == 2, "Minute boundary at midnight");
 Assert(candleSeries.Get(Signal.Heat, candleSeries.First + 2) == 80, "Candle sorting leaves raw readings intact");
-Console.WriteLine("OK  Clock-aligned candles, three body modes, gaps, spikes and partial intervals");
+Candle Minute(params double[] values)
+{
+    var readings = new Samples(true);
+    readings.Replace(4, values.Select((v,i) =>
+    {
+        var t = midnight.AddSeconds(i);
+        return new Reading(t.ToUnixTimeMilliseconds(), t, Enumerable.Repeat(v, Samples.Keys.Length).ToArray());
+    }));
+    return Candle.Collect(readings, Signal.Heat, readings.First, readings.Now, 60).Single();
+}
+var spike = Minute(Enumerable.Repeat(40d,55).Concat(Enumerable.Repeat(100d,5)).ToArray());
+var spread = spike.Body(CandleBody.Average);
+Assert(spike.Body(CandleBody.Median) == new CandleBand(40,40,40) && spike.High == 100, "Flat IQR retains high wick");
+Assert(Math.Abs(spike.StdDev - Math.Sqrt(275)) < 1e-10 && Math.Abs(spread.Mark - 45) < 1e-10 &&
+    spread.Clipped && spread.Lower == 40 && Math.Abs(spread.Upper - (45 + Math.Sqrt(275))) < 1e-10,
+    "Population SD with lower clipping");
+var dip = Minute(10, 40, 40, 40, 40).Body(CandleBody.Average);
+Assert(dip.Clipped && dip.Upper == 40 && dip.Lower == 22, "Upper clipping");
+var normal = Minute(40,30,20,10,0);
+Assert(normal.Body(CandleBody.Median) == new CandleBand(10,30,20) &&
+    normal.Body(CandleBody.Last) == new CandleBand(0,40,0) && !normal.Body(CandleBody.Average).Clipped,
+    "Odd sample, descending close and unclipped spread");
+Assert(Minute(0,100).Body(CandleBody.Median) == new CandleBand(25,75,50), "Two-sample interpolation");
+Console.WriteLine("OK  Median with quartiles, population SD and clipping, first/last, missing samples and spikes");
 if (args.Contains("--native"))
 {
     string local = Path.Combine(temp.Root, "local.sqlite");
