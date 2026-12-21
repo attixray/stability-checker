@@ -27,8 +27,18 @@ try {
     $tests='tests/StabilityChecker.Checks/StabilityChecker.Checks.csproj'
     Invoke-BuildStep (@('restore',$tests,'-r',$rid)+$options)
     Invoke-BuildStep @('run','--project',$tests,'--no-restore','-c','Release','-r',$rid)
+    # Clear incremental build results so release binaries never inherit a local PDB path.
+    Invoke-BuildStep @('clean',$project,'-c','Release','-r',$rid,'-v:q')
     Invoke-BuildStep @('publish',$project,'--no-restore','-c','Release','-r',$rid,'--self-contained','true',
-        '-p:DebugType=None','-p:DebugSymbols=false',('-p:Version='+$Version),'-o',$publish)
+        ('-p:PathMap='+$root+'=/_'),'-p:DebugType=None','-p:DebugSymbols=false',('-p:Version='+$Version),'-o',$publish)
+    foreach($binary in 'StabilityChecker.dll','StabilityChecker.exe'){
+        $bytes=[IO.File]::ReadAllBytes((Join-Path $publish $binary))
+        foreach($encoding in [Text.Encoding]::UTF8,[Text.Encoding]::Unicode){
+            if($encoding.GetString($bytes).Contains($root,[StringComparison]::OrdinalIgnoreCase)){
+                throw "Local project path in $binary"
+            }
+        }
+    }
     $licenses=Join-Path $publish 'licenses'
     $assets=Get-Content 'src/StabilityChecker.Desktop/obj/project.assets.json' -Raw | ConvertFrom-Json -AsHashtable
     $deps=Get-Content (Join-Path $publish 'StabilityChecker.deps.json') -Raw | ConvertFrom-Json -AsHashtable
