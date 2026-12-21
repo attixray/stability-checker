@@ -94,8 +94,13 @@ static class UI
     internal static T Right<T>(this T c) where T : Control { c.HorizontalAlignment = HorizontalAlignment.Right; c.VerticalAlignment = VerticalAlignment.Center; return c; }
     internal static T Left<T>(this T c) where T : Control { c.HorizontalAlignment = HorizontalAlignment.Left; c.VerticalAlignment = VerticalAlignment.Center; return c; }
     internal static T Tip<T>(this T c, string s) where T : Control { ToolTip.SetTip(c, s); AutomationProperties.SetName(c, s); return c; }
-    internal static Border Tap(Border el, Action action, string? hint = null, string? over = null)
+    internal static Border Tap(Border el, Action action, string? hint = null, string? over = null, Action? ctrlAction = null)
     {
+        void Invoke(KeyModifiers keys)
+        {
+            if (ctrlAction != null && keys.HasFlag(KeyModifiers.Control)) ctrlAction();
+            else action();
+        }
         var normal = el.Background;
         el.Focusable = true;
         el.Cursor = new Cursor(StandardCursorType.Hand);
@@ -109,9 +114,9 @@ static class UI
         el.PointerReleased += (_, e) =>
         {
             if (e.InitialPressMouseButton != MouseButton.Left || !new Rect(el.Bounds.Size).Contains(e.GetPosition(el))) return;
-            e.Handled = true; action();
+            e.Handled = true; Invoke(e.KeyModifiers);
         };
-        el.KeyDown += (_, e) => { if (e.Key is Key.Space or Key.Enter) { e.Handled = true; action(); } };
+        el.KeyDown += (_, e) => { if (e.Key is Key.Space or Key.Enter) { e.Handled = true; Invoke(e.KeyModifiers); } };
         return el;
     }
     internal static Border Button(string icon, string caption, Action action, bool primary = false, string? hint = null)
@@ -129,6 +134,7 @@ static class UI
     static readonly Dictionary<string, string> Paths = new()
     {
         ["peak"] = "M2 19H22M3 15L8 9L12 13L20 4M14 4H20V10",
+        ["usage"] = "M3 19V13M9 19V6M15 19V10M21 19V3",
         ["cpu"] = "M6 4H18Q20 4 20 6V18Q20 20 18 20H6Q4 20 4 18V6Q4 4 6 4ZM8 8H16V16H8ZM8 1V4M12 1V4M16 1V4M8 20V23M12 20V23M16 20V23M1 8H4M1 12H4M1 16H4M20 8H23M20 12H23M20 16H23",
         ["bolt"] = "M13.5 2L3.5 14H11L10 22L20.5 9.5H13Z",
         ["gpu"] = "M3 5H21V18H3ZM1 3H3V21M6 18V20H14V18M10 11.5A3 3 0 1 1 4 11.5A3 3 0 1 1 10 11.5M19 11.5A3 3 0 1 1 13 11.5A3 3 0 1 1 19 11.5",

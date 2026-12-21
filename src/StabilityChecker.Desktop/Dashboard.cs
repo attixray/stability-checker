@@ -27,7 +27,7 @@ sealed partial class Dashboard : Window
     bool paused;
     int minutes = 60, group;
     int? pinned;
-    Signal selected = Signal.Heat;
+
     string panel = "", notice = "";
     DateTime noticeUntil;
     public Dashboard(SensorStore source, Prefs prefs, bool render = false)
@@ -243,8 +243,10 @@ sealed partial class Dashboard : Window
     }
     Control Overview()
     {
-        var cards = Col("*,12,*,12,*,12,*", MetricCard(Signal.Heat), new Border(), MetricCard(Signal.Power), new Border(), MetricCard(Signal.Gpu), new Border(), MetricCard(Signal.Fan));
-        var graphRow = Col("2.14*,14,*", Chart(), new Border(), Activity());
+        var cards = Col("*,9,*,9,*,9,*,9,*", MetricCard(Signal.Heat), new Border(),
+            MetricCard(Signal.Power), new Border(), MetricCard(Signal.Load), new Border(),
+            MetricCard(Signal.Gpu), new Border(), MetricCard(Signal.Fan));
+        var graphRow = selection.Channels.Count > 1 ? Comparison() : Col("2.14*,14,*", Chart(), new Border(), Activity());
         var result = Row("120,10,*,8,44,8,0.90*", cards, new Border(), graphRow, new Border(), Timeline(), new Border(), Table());
         result.RowDefinitions[6].MaxHeight = 212;
         result.Margin = new(18, 6, 18, 0); return result;
@@ -252,26 +254,26 @@ sealed partial class Dashboard : Window
     Control MetricCard(Signal s)
     {
         var m = Samples.Definitions[s];
-        string color = s == Signal.Heat ? Ink : Tone(m.Color);
-        bool active = s == selected;
-        var currentNumber = Changing(() => m.Number(data.Get(s, CursorSlot)), 30, Fg, 600);
-        var unit = Text(m.Unit, 15, Sub, 500); unit.Margin = new(0, 8, 0, 0);
+        string color = Tone(m.Color);
+        bool active = selection.Channels.Contains(s);
+        var currentNumber = Changing(() => m.Number(data.Get(s, CursorSlot)), s == Signal.Fan ? 25 : 28, Fg, 600);
+        var unit = Text(m.Unit, 13, Sub, 500); unit.Margin = new(0, 8, 0, 0);
         var spark = new TracePlot(data, s, spark: true) { Height = 39, VerticalAlignment = VerticalAlignment.Center };
         Update(spark.InvalidateVisual);
         Control CardValue(bool min)
         {
             var c = min ? MinColor : MaxColor;
-            return Col("Auto,*", H(5, Dot(c, 7), Text(min ? "Min" : "Max", 12, Sub),
-                Changing(() => m.Format(min ? data.Window(s).Stats.Min : data.Window(s).Stats.Max), 12.5, Fg, 600)),
-                Changing(() => min ? data.MinTime(data.Window(s).Stats) : data.MaxTime(data.Window(s).Stats), 12, Sub).Right());
+            return Col("Auto,*", H(4, Dot(c, 6), Text(min ? "Min" : "Max", 11.5, Sub),
+                Changing(() => m.Format(min ? data.Window(s).Stats.Min : data.Window(s).Stats.Max), 11.5, Fg, 600)),
+                Changing(() => min ? data.MinTime(data.Window(s).Stats) : data.MaxTime(data.Window(s).Stats), 11.5, Sub).Right());
         }
         var card = Row("21,*,18,18",
             H(8, UI.Icon(m.Icon, 18, color), Text(m.Name, 13.5, active ? Fg : Sub, 600)),
-            Col("Auto,12,*", H(6, currentNumber, unit), new Border(), spark),
+            Col("Auto,7,*", H(4, currentNumber, unit), new Border(), spark),
             CardValue(true), CardValue(false));
-        var fill = Accent == "#FF983F" ? (Light ? "#FFF9F2" : "#2A231F") : Tint(Accent, 25);
-        var box = Box(card, active ? fill : Card, 9, active ? Ink : Line, new(15, 11, 15, 10));
-        return Tap(box, () => SelectMetric(s), "Show " + m.Name.ToLowerInvariant() + " history · Card min and max cover 60 min", active ? Tint(Accent, 44) : Hover);
+        var box = Box(card, active ? Tint(color, Light ? (byte)18 : (byte)22) : Card, 9,
+            active ? color : Line, new(10, 11, 10, 10));
+        return SensorTarget(box, s, active ? Tint(color, 42) : Hover);
     }
     Control Segments(string[] items, int active, Action<int> change)
     {
@@ -292,7 +294,7 @@ sealed partial class Dashboard : Window
     {
         var m = Samples.Definitions[selected];
         var plot = new TracePlot(data, selected, minutes, false, () => pinned, Seek); Update(plot.InvalidateVisual);
-        var header = H(9, UI.Icon("pulse", 20, selected == Signal.Heat ? Ink : Tone(m.Color)), Text(m.Name, 16, Fg, 600));
+        var header = H(9, UI.Icon("pulse", 20, Tone(m.Color)), Text(m.Name, 16, Fg, 600));
         if (Samples.Estimated(selected))
             header.Children.Add(Box(Text("EST", 10, Sub, 600), Hover, 4, Line, new(5, 1)).Tip("Estimated voltage from a board sensor"));
         var head = Col("*,Auto", header, RangePicker()).Pad(17);
@@ -360,7 +362,7 @@ sealed partial class Dashboard : Window
     }
     Control Table()
     {
-        var top = Col("*,Auto", H(9, UI.Icon("table", 18, Ink), Text("Sensor readings", 16, Fg, 600)),
+        var top = Col("*,Auto", H(9, UI.Icon("table", 18, Ink), Text("Sensor readings", 16, Fg, 600), Rule(true).Pad(4), Text("Ctrl + click to compare", 12, Sub)),
             Segments(["Voltages", "Cooling", "Processors"], group, i => { group = i; Rebuild(); })).Pad(16);
         const string cols = "2.1*,1.6*,1*,1*,2.05*,2.05*";
         Control header = Col(cols, Text("Sensor", 12, Sub), Text("Last 60 min", 12, Sub), Changing(() => pinned.HasValue ? "Selected" : data.Prior ? "Last" : "Current", 12, Sub).Right(),
@@ -369,7 +371,7 @@ sealed partial class Dashboard : Window
         var specs = "48,27";
         foreach (Signal s in Samples.Tables[group])
         {
-            var m = Samples.Definitions[s]; var color = s == Signal.Heat ? Ink : Tone(m.Color);
+            var m = Samples.Definitions[s]; var color = Tone(m.Color);
             var spark = new TracePlot(data, s, spark: true) { Height = 22, MaxWidth = 166, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center };
             Update(spark.InvalidateVisual);
             var label = H(8, Dot(color, 7), Text(m.Name, 13, Fg, 500));
@@ -378,7 +380,7 @@ sealed partial class Dashboard : Window
                 Changing(() => m.Format(data.Window(s).Stats.Mean), 13, Sub).Right(),
                 ExtremeCell(s, () => data.Window(s).Stats, true, 60, true),
                 ExtremeCell(s, () => data.Window(s).Stats, false, 60, true));
-            specs += ",1,*"; items.Add(Rule()); items.Add(Tap(Box(cells.Pad(18), selected == s ? Tint(Accent, 18) : null), () => SelectMetric(s)));
+            specs += ",1,*"; items.Add(Rule()); items.Add(SensorTarget(Box(cells.Pad(18), selection.Channels.Contains(s) ? Tint(color, 26) : null), s));
         }
         return Box(Row(specs, items.ToArray()), Card, 9, Line);
     }

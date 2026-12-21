@@ -36,7 +36,7 @@ sealed class TracePlot : Control
         double w = Bounds.Width, h = Bounds.Height;
         if (w < 15 || h < 8) return;
         var meta = Samples.Definitions[signal];
-        var color = signal == Signal.Heat ? Ink : Tone(meta.Color);
+        var color = Tone(meta.Color);
         var series = data.Window(signal).Series;
         int? pinned = focus?.Invoke();
         var (start, n, end) = data.Viewport(count / 60, pinned);
@@ -81,7 +81,7 @@ sealed class TracePlot : Control
             foreach (var value in ticks)
             {
                 double y = Math.Round(Y(value)) + .5;
-                DrawText(value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + (meta.Unit == "°C" ? "°" : ""), left - 10, y, Quiet, 11.5, 1);
+                DrawText(value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + (meta.Unit == "°C" ? "°" : meta.Unit == "%" ? "%" : ""), left - 10, y, Quiet, 11.5, 1);
                 dc.DrawLine(grid, new(left, y), new(right, y));
             }
             for (int j = 0; j <= 6; j++)

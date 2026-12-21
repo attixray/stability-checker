@@ -33,7 +33,7 @@ static class Program
 {
     internal static string Version => typeof(Program).Assembly.GetName().Version!.ToString(3);
     internal static string? CheckPath;
-    internal static bool StartTray, OpenPrevious;
+    internal static bool StartTray, OpenPrevious, StartComparison;
     internal static EventWaitHandle? Activation;
     internal static string? Database;
     [STAThread]
@@ -54,6 +54,7 @@ static class Program
             Database = Path.GetFullPath(db);
         }
         StartTray = args is ["--tray"];
+        StartComparison = args is ["--compare-cpu"];
         OpenPrevious = args is ["--before-restart"];
         var name = @"Local\StabilityChecker.Desktop." + WindowsIdentity.GetCurrent().User!.Value;
         if (CheckPath != null) name += ".Diagnostics." + Environment.ProcessId;
@@ -128,6 +129,7 @@ sealed class App : Application
                 lifetime.Shutdown(4); return;
             }
             var window = new Dashboard(new SensorStore(database), prefs, check);
+            if (Program.StartComparison) window.CompareCpu();
             // The desktop lifetime automatically shows MainWindow on startup.
             // A sign-in launch must not show or focus a window, even briefly.
             if (Program.StartTray)
@@ -188,6 +190,13 @@ sealed partial class Dashboard
         }
         Render("overview");
         Render("compact-overview", 960, 708);
+        selected = Signal.Load; Render("usage", 960, 708);
+        CompareCpu();
+        Render("compare");
+        selection.Toggle(Signal.Gpu); selection.Toggle(Signal.Fan);
+        Render("compare-small", 960, 708);
+        selection.Toggle(Signal.V12);
+        Render("compare-extra", 960, 708);
         selected = Signal.V12; Render("voltage");
         page = View.Extremes; Render("ranges");
         page = View.Events; Render("events");
@@ -222,6 +231,8 @@ sealed partial class Dashboard
             minutes = 60;
         }
         data = current; Light = true; Render("compact", 960, 708);
+        selected = Signal.Power; selection.Toggle(Signal.Load); selection.Toggle(Signal.V12);
+        Render("compare-light", 960, 708);
         InitTray();
         if (tray == null || !tray.IsVisible) throw new Exception("Tray did not start");
         Pause(); if (!paused) throw new Exception("Pause failed");

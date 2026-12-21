@@ -97,6 +97,28 @@ Assert(tracks.Step(test, test.Now, 1) == (test, test.Now), "Clamp latest");
 var priorOnly = new RecordingTimeline(saved, empty);
 Assert(!priorOnly.Split && priorOnly.At(1, .05) == (saved, saved.Now), "Waiting for first live reading");
 Console.WriteLine("OK  Shared timeline, restart boundary, keyboard steps and single sessions");
+var selection = new SeriesSelection();
+selection.Toggle(Signal.Power);
+selection.Toggle(Signal.Load);
+Assert(selection.Channels.SequenceEqual(new[]{ Signal.Heat, Signal.Power, Signal.Load }), "Selected CPU signals");
+selection.Toggle(Signal.Power);
+Assert(selection.Channels.SequenceEqual(new[]{ Signal.Heat, Signal.Load }), "Remove one channel");
+selection.Single = Signal.Load;
+selection.Toggle(Signal.Load);
+Assert(selection.Channels.SequenceEqual(new[]{ Signal.Load }), "Last channel remains visible");
+Assert(Samples.Cards.Contains(Signal.Load) && Samples.Keys[(int)Signal.Load] == "CPU_load_pct", "Total CPU card");
+var cpu = new Samples(false);
+cpu.Replace(1, new double[]{0, double.NaN, 100}.Select((value, i) => {
+    var values = Enumerable.Repeat(double.NaN, Samples.Keys.Length).ToArray();
+    values[(int)Signal.Load] = value;
+    var timestamp = original.AddSeconds(i);
+    return new Reading(timestamp.ToUnixTimeMilliseconds(), timestamp, values);
+}));
+var utilization = cpu.ChartStats(Signal.Load, 5, cpu.First);
+Assert(utilization.Count == 2 && utilization.Mean == 50 && utilization.Min == 0 && utilization.Max == 100, "CPU range and missing sample");
+Assert(cpu.Export().Split('\n')[0].TrimEnd().EndsWith(",CPU_load_pct") &&
+    cpu.ExportExtremes(5).Contains("CPU usage,%,0,"), "CPU usage exports");
+Console.WriteLine("OK  Multi-selection, total CPU usage, gaps, range and exports");
 if (args.Contains("--native"))
 {
     string local = Path.Combine(temp.Root, "local.sqlite");
