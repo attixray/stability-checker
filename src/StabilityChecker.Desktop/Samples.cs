@@ -18,11 +18,11 @@ sealed class Samples(bool prior)
     public static readonly Dictionary<Signal, Metric> Definitions = new()
     {
         [Signal.Heat] = new("CPU temperature", "°C", "cpu", "#FF983F", 20, 110),
-        [Signal.Power] = new("CPU power", "W", "bolt", "#B18AFF", 0, 300),
+        [Signal.Power] = new("CPU power", "W", "bolt", "#22E6F2", 0, 300),
         [Signal.Gpu] = new("GPU temperature", "°C", "gpu", "#FF50D5", 20, 90),
         [Signal.Fan] = new("Fan 1", "RPM", "fan", "#64AEFF", 600, 1800),
         [Signal.CoreV] = new("CPU core", "V", "cpu", "#FFD165", .6, 1.6, 3),
-        [Signal.V12] = new("+12 V", "V", "plug", "#53DBEB", 11.4, 12.6, 3),
+        [Signal.V12] = new("+12 V", "V", "plug", "#B18AFF", 11.4, 12.6, 3),
         [Signal.V5] = new("+5 V", "V", "plug", "#A1DA57", 4.7, 5.4, 3),
         [Signal.V33] = new("+3.3 V", "V", "plug", "#DA91FA", 3.1, 3.55, 3),
         [Signal.Fan2] = new("Fan 5", "RPM", "fan", "#818CFF", 600, 1800),

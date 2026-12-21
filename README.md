@@ -21,12 +21,13 @@ Stability Checker records the last hour of Windows hardware readings so you can 
 
 1. Click **CPU temperature**. Hold **Ctrl** and click **CPU power** and **CPU usage** to overlay all three. You can also Ctrl+click a sensor name in the table to add a voltage or fan speed.
 2. Hover over the chart to read all selected values at the same second. Click to pin that time. The translucent lines share the time axis and use independent vertical scales. Compare the timing of changes and use **Readings** for the values in their original units.
-3. Ctrl+click again or use **×** beside a reading to remove it. A regular click on a card or sensor name returns to a single chart with a labelled vertical axis.
+3. The last sensor you enable appears on top of the chart and first in **Readings**. Ctrl+click a selected sensor twice to bring it to the front.
+4. Ctrl+click again or use **×** beside a reading to remove it. A regular click on a card or sensor name returns to a single chart with a labelled vertical axis.
 
 ![CPU temperature, package power and total CPU usage overlaid on the same timeline](docs/images/compare.png)
 
 
-The overview uses orange for CPU temperature, purple for CPU power, gray for total CPU usage, magenta for GPU temperature and blue for fan speed. The small blue and red dots still mark minimum and maximum readings.
+The overview uses orange for CPU temperature, cyan for CPU power, gray for total CPU usage, magenta for GPU temperature and blue for fan speed. The +12 V trace is purple. The small blue and red dots still mark minimum and maximum readings.
 
 ![Five synchronized readings with matching card borders, lines and values](docs/images/compare-all.png)
 
@@ -91,7 +92,7 @@ dotnet run --project src/StabilityChecker.Desktop -c Release --no-build
 To run the checks and build the self-contained Windows installer and update feed, use a fresh version number for each release.
 
 ```powershell
-./scripts/Pack.ps1 -Version 1.0.7
+./scripts/Pack.ps1 -Version 1.0.8
 ```
 
 Publish the three files from `artifacts/releases/<version>/` together in the same GitHub release. Users only need the setup EXE. Velopack reads `releases.win.json` and downloads the matching full `.nupkg` for in-app updates.

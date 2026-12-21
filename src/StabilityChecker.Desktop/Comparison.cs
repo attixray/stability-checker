@@ -1,7 +1,7 @@
 using Avalonia.Controls.Primitives;
 namespace StabilityChecker.Desktop;
 
-// Keep insertion order so adding a signal does not rearrange the readings.
+// Back to front. Re-enabling a channel appends it above the remaining layers.
 sealed class SeriesSelection
 {
     readonly List<Signal> channels = [Signal.Heat];
@@ -50,6 +50,8 @@ sealed partial class Dashboard
     {
         Signal[] channels = selection.Channels.ToArray();
         var plot = new ComparisonPlot(data, channels, minutes, () => pinned, Seek);
+        // Show the top layer first without reversing the painter's order.
+        var readings = channels.Reverse().ToArray();
         var heading = H(9, UI.Icon("pulse", 20, Ink), Text("Compare", 16, Fg, 600),
             Rule(true).Pad(3), Text("Independent scales", 12, Sub));
         heading.Tip("Compare changes over time. Each line uses its own range. Point to a time for exact values.");
@@ -59,7 +61,7 @@ sealed partial class Dashboard
         var caption = Col("*,Auto", Text($"Readings ({channels.Length})", 15, Fg, 600), time.Right()).Pad(14);
         var entries = new List<Control>();
         var values = new List<TextBlock>();
-        foreach (var signal in channels)
+        foreach (var signal in readings)
         {
             var meta = Samples.Definitions[signal];
             var color = Tone(meta.Color);
@@ -81,8 +83,8 @@ sealed partial class Dashboard
         {
             int slot = plot.HoverSlot ?? CursorSlot;
             time.Text = data.Time(slot);
-            for (int i = 0; i < channels.Length; i++)
-                values[i].Text = Samples.Definitions[channels[i]].Format(data.Get(channels[i], slot));
+            for (int i = 0; i < readings.Length; i++)
+                values[i].Text = Samples.Definitions[readings[i]].Format(data.Get(readings[i], slot));
         }
         plot.HoverChanged = ReadValues;
         Update(() => { plot.InvalidateVisual(); ReadValues(); });
@@ -163,8 +165,7 @@ sealed class ComparisonPlot : Control
 
         // All channels share time, never a numeric Y axis. Preserve a signal's
         // normal scale as in the single chart, expanding it for outliers.
-        var paths = new List<(StreamGeometry Area, StreamGeometry Line, string Color)>();
-        var dots = new List<(Point Position, string Color)>();
+        var layers = new List<(StreamGeometry Area, StreamGeometry Line, string Color, List<Point> Dots)>();
         int cursor = (HoverSlot ?? pin() ?? end) - first;
         int chunk = Math.Max(1, (int)Math.Ceiling(count / width * 1.5));
         foreach (var signal in channels)
@@ -177,7 +178,8 @@ sealed class ComparisonPlot : Control
             double low = Math.Min(meta.Low, stats.Min), high = Math.Max(meta.High, stats.Max);
             Point At(int i) => new(X(i), bottom - (series[start + i] - low) / (high - low) * (bottom - top));
             bool Valid(int i) => double.IsFinite(series[start + i]);
-            if (cursor >= 0 && cursor < count && Valid(cursor)) dots.Add((At(cursor), color));
+            var dots = new List<Point>();
+            if (cursor >= 0 && cursor < count && Valid(cursor)) dots.Add(At(cursor));
             var line = new StreamGeometry(); var area = new StreamGeometry();
             using var stroke = line.Open();
             using var fill = area.Open();
@@ -204,30 +206,31 @@ sealed class ComparisonPlot : Control
                     if (min != max) Add(Math.Max(min, max));
                 }
                 Add(i - 1);
-                if (i - begin == 1) dots.Add((At(begin), color));
+                if (i - begin == 1) dots.Add(At(begin));
                 stroke.EndFigure(false);
                 fill.LineTo(new(X(i - 1), bottom)); fill.EndFigure(true);
             }
-            paths.Add((area, line, color));
+            layers.Add((area, line, color, dots));
         }
-        if (paths.Count == 0) { Empty("No readings in this interval"); return; }
-        // Fill first so later translucent areas do not wash out earlier lines.
-        foreach (var path in paths)
+        if (layers.Count == 0) { Empty("No readings in this interval"); return; }
+        if (cursor >= 0 && cursor < count && (hoverX.HasValue || pin().HasValue))
+            dc.DrawLine(new Pen(B(Sub), 1, new DashStyle([3,3],0)), new(X(cursor), top), new(X(cursor), bottom));
+
+        // Finish each layer before drawing the next, including its cursor and isolated samples.
+        var outline = new Pen(B(Card), 1.4);
+        foreach (var layer in layers)
         {
             var brush = new LinearGradientBrush
             {
                 StartPoint = new RelativePoint(.5, 0, RelativeUnit.Relative),
                 EndPoint = new RelativePoint(.5, 1, RelativeUnit.Relative),
-                GradientStops = [new GradientStop(Color.Parse(Tint(path.Color, 40)), 0),
-                    new GradientStop(Color.Parse(Tint(path.Color, 3)), 1)]
+                GradientStops = [new GradientStop(Color.Parse(Tint(layer.Color, 40)), 0),
+                    new GradientStop(Color.Parse(Tint(layer.Color, 3)), 1)]
             };
-            dc.DrawGeometry(brush, null, path.Area);
+            dc.DrawGeometry(brush, null, layer.Area);
+            dc.DrawGeometry(null, new Pen(B(Tint(layer.Color, 210)), 1.7, lineJoin: PenLineJoin.Round), layer.Line);
+            foreach (var dot in layer.Dots)
+                dc.DrawEllipse(B(layer.Color), outline, dot, 3.8, 3.8);
         }
-        foreach (var path in paths)
-            dc.DrawGeometry(null, new Pen(B(Tint(path.Color, 210)), 1.7, lineJoin: PenLineJoin.Round), path.Line);
-        if (cursor >= 0 && cursor < count && (hoverX.HasValue || pin().HasValue))
-            dc.DrawLine(new Pen(B(Sub), 1, new DashStyle([3,3],0)), new(X(cursor), top), new(X(cursor), bottom));
-        foreach (var dot in dots)
-            dc.DrawEllipse(B(dot.Color), new Pen(B(Card), 1.4), dot.Position, 3.8, 3.8);
     }
 }
