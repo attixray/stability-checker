@@ -13,14 +13,14 @@ Stability Checker records the last hour of Windows hardware readings so you can 
 1. Run `StabilityChecker-win-Setup.exe`. The app installs for the current Windows user and includes the .NET runtime. The app and installer are unsigned.
 2. Open **Settings**. For additional CPU and motherboard sensors, choose **Install PawnIO** if offered. The app downloads the signed [PawnIO installer](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0) and checks its SHA-256 digest. Approve the installation in Windows, then choose **Enable sensors** to start the elevated reader for this session. Available sensors depend on your hardware and permissions.
 3. Turn on **Start at sign-in** and leave **When closing → Hide to tray** selected. The dashboard starts in the notification area after you sign in. Click its icon to reopen it. The built-in recorder runs while the app is open or in the tray. Enable elevated sensor access again after restarting the app if needed.
-4. After a reboot, open **Current session → Before restart**. This view becomes available once a recording exists from the previous boot. It can contain readings from a normal shutdown or an unexpected restart.
+4. After a reboot, drag left to **Before restart** on the timeline or use **Current session → Before restart**. This view becomes available once a recording exists from the previous boot. It can contain readings from a normal shutdown or an unexpected restart.
 
 ## Rewind the timeline
 
-Drag the **Timeline** handle below the chart or click a point on the graph. The cards and the **Selected** column show the readings for that second. Switch sensors to compare them at the same time. The 5- and 15-minute charts follow the selection, while the cards and table keep their one-hour ranges.
+Drag the **Timeline** handle below the chart or click a point on the graph. When both recordings are available, the left segment covers **Before restart** and the right segment covers **Current session**. Each has its own time scale. Drag across the break to skip the unrecorded interval. The chart, statistics and CSV export use the selected session. The cards and the **Selected** column show the readings for that second. Switch sensors to compare them at the same time. The 5- and 15-minute charts follow the selection, while the cards and table keep their one-hour ranges.
 
 - Use the arrow buttons, **Left / Right** or the mouse wheel over the timeline to step one second. Hold **Shift** to move by a minute with the keyboard or wheel.
-- Press **Home** for the first retained sample and **End** for the latest sample in the selected session.
+- Press **Home** for the earliest retained reading across both sessions and **End** for the newest. A single step across the break moves directly between the last pre-restart reading and the first post-restart reading.
 - Select **Live** to leave history and return to the current session. Recording continues while you inspect earlier readings.
 
 ![Before restart with the timeline on a selected second and a five-minute voltage chart](docs/images/timeline.png)
@@ -76,7 +76,7 @@ dotnet run --project src/StabilityChecker.Desktop -c Release --no-build
 To run the checks and build the self-contained Windows installer and update feed, use a fresh version number for each release.
 
 ```powershell
-./scripts/Pack.ps1 -Version 1.0.3
+./scripts/Pack.ps1 -Version 1.0.4
 ```
 
 Publish the three files from `artifacts/releases/<version>/` together in the same GitHub release. Users only need the setup EXE. Velopack reads `releases.win.json` and downloads the matching full `.nupkg` for in-app updates.

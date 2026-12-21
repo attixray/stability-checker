@@ -33,6 +33,7 @@ sealed partial class Dashboard : Window
     public Dashboard(SensorStore source, Prefs prefs, bool render = false)
     {
         store = source; data = current; renderOnly = render;
+        recordings = new(previous, current);
         Light = prefs.Light; Accent = prefs.Accent; closeToTray = prefs.CloseToTray; customFile = prefs.Database;
         Title = "Stability Checker"; Width = 1120; Height = 804; MinWidth = 960; MinHeight = 708;
         FontFamily = new FontFamily("Segoe UI");
@@ -65,6 +66,11 @@ sealed partial class Dashboard : Window
         if (b.Reset) { current.Replace(b.Boot, b.Frames); pinned = null; }
         else current.Append(b.Frames);
         if (b.Before != null) previous.Replace(b.PriorBoot, b.Before);
+        if (b.Reset && Program.OpenPrevious && previous.Count > 0)
+        {
+            Program.OpenPrevious = false;
+            data = previous; minutes = 5; pinned = previous.Now;
+        }
     }
     async void Refresh()
     {

@@ -1,15 +1,49 @@
 namespace StabilityChecker.Desktop;
 
+// Keep both recordings independent. Only the navigation crosses the boot boundary.
+sealed class RecordingTimeline(Samples previous, Samples current)
+{
+    internal bool Split => previous.Count > 0 && current.Count > 0;
+    internal Samples First => previous.Count > 0 ? previous : current;
+    internal Samples Last => current.Count > 0 ? current : previous;
+
+    internal (Samples Source, int Slot) At(double fraction, double gap)
+    {
+        if (!Split) return (First, First.SlotAt(fraction));
+        double span = (1 - gap) / 2;
+        return fraction <= .5
+            ? (previous, previous.SlotAt(fraction / span))
+            : (current, current.SlotAt((fraction - 1 + span) / span));
+    }
+
+    internal (Samples Source, int Slot) Step(Samples source, int slot, int delta)
+    {
+        int index = (source.Prior ? 0 : previous.Count) + slot - source.First + delta;
+        index = Math.Clamp(index, 0, Math.Max(0, previous.Count + current.Count - 1));
+        return index < previous.Count
+            ? (previous, previous.First + index)
+            : (current, current.First + index - previous.Count);
+    }
+}
+
 sealed partial class Dashboard
 {
     int CursorSlot => pinned ?? data.Now;
+    readonly RecordingTimeline recordings;
 
-    void Seek(int slot)
+    void Seek(int slot) => SelectTime((data, slot));
+
+    void SelectTime((Samples Source, int Slot) point)
     {
-        if (data.Count == 0) return;
-        pinned = Math.Clamp(slot, data.First, data.Now);
-        foreach (var update in updates) update();
+        if (point.Source.Count == 0) return;
+        bool changed = data != point.Source;
+        data = point.Source;
+        pinned = Math.Clamp(point.Slot, data.First, data.Now);
+        if (changed) Rebuild();
+        else foreach (var update in updates) update();
     }
+
+    void StepTime(int step) => SelectTime(recordings.Step(data, CursorSlot, step));
 
     void GoLive()
     {
@@ -24,14 +58,14 @@ sealed partial class Dashboard
 
     bool Navigate(Key key, KeyModifiers modifiers)
     {
-        if (panel != "" || page != View.Overview || data.Count == 0) return false;
+        if (panel != "" || page != View.Overview || recordings.First.Count == 0) return false;
         int step = modifiers.HasFlag(KeyModifiers.Shift) ? 60 : 1;
         switch (key)
         {
-            case Key.Left: Seek(CursorSlot - step); break;
-            case Key.Right: Seek(CursorSlot + step); break;
-            case Key.Home: Seek(data.First); break;
-            case Key.End: pinned = null; foreach (var update in updates) update(); break;
+            case Key.Left: StepTime(-step); break;
+            case Key.Right: StepTime(step); break;
+            case Key.Home: SelectTime((recordings.First, recordings.First.First)); break;
+            case Key.End: data = recordings.Last; pinned = null; Rebuild(); break;
             default: return false;
         }
         return true;
@@ -39,7 +73,7 @@ sealed partial class Dashboard
 
     Control Timeline()
     {
-        var slider = new TimeTrack(data, () => CursorSlot, Seek);
+        var slider = new TimeTrack(recordings, () => (data, CursorSlot), SelectTime, StepTime);
         Update(slider.InvalidateVisual);
         Border Jump(string icon, Action click, string hint)
         {
@@ -47,70 +81,109 @@ sealed partial class Dashboard
             b.Width = 26; b.Height = 28;
             return b;
         }
-        var start = Tap(Box(Changing(() => data.Time(data.First), 12, Sub), radius: 5, pad: new(6, 4)),
-            () => Seek(data.First), "First recorded second (Home)");
-        var end = Tap(Box(Changing(() => data.Time(data.Now), 12, Sub), radius: 5, pad: new(6, 4)),
-            () => Navigate(Key.End, KeyModifiers.None), "Latest reading in this session (End)");
         var clock = Changing(() => data.Time(CursorSlot), 14, Ink, 600);
         clock.Width = 64; clock.TextAlignment = TextAlignment.Center;
-        var stepper = Box(H(2, Jump("left", () => Seek(CursorSlot - 1), "Previous second (Left)"),
-            clock, Jump("right", () => Seek(CursorSlot + 1), "Next second (Right)")), Bg, 6, Line);
+        var stepper = Box(H(2, Jump("left", () => StepTime(-1), "Previous second (Left)"),
+            clock, Jump("right", () => StepTime(1), "Next second (Right)")), Bg, 6, Line);
         var live = Tap(Box(H(6, Dot(Good, 7), Text("Live", 12.5, Fg, 600)).Middle(),
             radius: 5, border: Line), GoLive, "Return to the latest readings in the current session");
         live.Width = 64; live.Height = 30; live.VerticalAlignment = VerticalAlignment.Center;
         return Box(Col("Auto,*,Auto", H(10, UI.Icon("history", 17, Ink), Text("Timeline", 13, Fg, 600),
-            Rule(true), start), slider, H(10, end, stepper, live)).Pad(14), Card, 8, Line);
+            Rule(true)), slider.Pad(10), H(10, stepper, live)).Pad(14), Card, 8, Line);
     }
 }
 
 sealed class TimeTrack : Control
 {
-    readonly Samples data;
-    readonly Func<int> position;
-    const double Inset = 10;
-    public TimeTrack(Samples data, Func<int> position, Action<int> seek)
+    readonly RecordingTimeline recordings;
+    readonly Func<(Samples Source, int Slot)> position;
+    const double Inset = 10, Break = 32;
+
+    public TimeTrack(RecordingTimeline recordings, Func<(Samples, int)> position,
+        Action<(Samples, int)> select, Action<int> step)
     {
-        this.data = data;
+        this.recordings = recordings;
         this.position = position;
         Cursor = new Cursor(StandardCursorType.Hand);
         Focusable = true;
-        this.Tip("Drag to inspect readings. Scroll or use the arrow keys to step. Hold Shift to move by a minute.");
-        void Move(PointerEventArgs e)
-        {
-            var ratio = (e.GetPosition(this).X - Inset) / Math.Max(1, Bounds.Width - 2 * Inset);
-            seek(data.SlotAt(ratio));
-        }
+        this.Tip("Drag across both sessions. The break skips unrecorded time. Home goes to the first reading.");
         PointerPressed += (_, e) =>
         {
-            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
-            Focus(); e.Pointer.Capture(this); Move(e); e.Handled = true;
-        };
-        PointerMoved += (_, e) => { if (e.Pointer.Captured == this) Move(e); };
-        PointerReleased += (_, e) =>
-        {
-            if (e.Pointer.Captured != this) return;
-            Move(e); e.Pointer.Capture(null); e.Handled = true;
+            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed ||
+                TopLevel.GetTopLevel(this) is not Window window || Bounds.Width <= Break + 2 * Inset) return;
+
+            // Changing sessions rebuilds the chart and track. Capture on the stable window
+            // so the same drag continues after the original track has been detached.
+            double width = Bounds.Width - 2 * Inset;
+            double left = e.GetPosition(window).X - e.GetPosition(this).X + Inset;
+            var pointer = e.Pointer;
+            void Move(object? sender, PointerEventArgs args)
+            {
+                if (args.Pointer != pointer) return;
+                select(recordings.At((args.GetPosition(window).X - left) / width, Break / width));
+                args.Handled = true;
+            }
+            void Release(object? sender, PointerReleasedEventArgs args)
+            {
+                if (args.Pointer != pointer) return;
+                Move(sender, args);
+                pointer.Capture(null);
+            }
+            void EndDrag(object? sender, PointerCaptureLostEventArgs args)
+            {
+                if (args.Pointer != pointer) return;
+                window.PointerMoved -= Move;
+                window.PointerReleased -= Release;
+                window.PointerCaptureLost -= EndDrag;
+            }
+            Focus();
+            pointer.Capture(window);
+            window.PointerMoved += Move;
+            window.PointerReleased += Release;
+            window.PointerCaptureLost += EndDrag;
+            Move(window, e);
         };
         PointerWheelChanged += (_, e) =>
         {
             int steps = Math.Sign(e.Delta.Y != 0 ? -e.Delta.Y : e.Delta.X);
-            seek(position() + steps * (e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? 60 : 1));
+            step(steps * (e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? 60 : 1));
             e.Handled = true;
         };
     }
 
     public override void Render(DrawingContext dc)
     {
-        double w = Bounds.Width - 2 * Inset, y = Bounds.Height / 2;
-        if (w <= 0) return;
+        double width = Bounds.Width - 2 * Inset, y = Bounds.Height / 2 + 9;
+        if (width <= Break) return;
         dc.FillRectangle(Brushes.Transparent, new Rect(Bounds.Size));
-        double f = data.Count < 2 ? 1 : (position() - data.First) / (double)(data.Count - 1);
-        double x = Inset + w * Math.Clamp(f, 0, 1);
-        dc.DrawRectangle(B(Line), null, new Rect(Inset, y - 2, w, 4), 2, 2);
-        dc.DrawRectangle(B(Tint(Accent, 175)), null, new Rect(Inset, y - 2, x - Inset, 4), 2, 2);
-        for (int i = 0; i <= 12; i++)
-            dc.DrawEllipse(B(Quiet), null, new Point(Inset + w * i / 12, y), 1.5, 1.5);
-        dc.DrawEllipse(B(Tint(Accent, 50)), null, new Point(x, y), 10, 10);
-        dc.DrawEllipse(B(Ink), new Pen(B(Card), 1.5), new Point(x, y), 6.5, 6.5);
+        var (source, slot) = position();
+        void Segment(Samples session, double left, double span)
+        {
+            bool active = session == source;
+            double fraction = session.Count < 2 ? 1 : (slot - session.First) / (double)(session.Count - 1);
+            double x = left + span * Math.Clamp(fraction, 0, 1);
+            var title = Label(session.Prior ? "Before restart" : "Current session",
+                active ? Ink : Sub, 12, FontWeight.SemiBold);
+            var range = Label(session.Count == 0 ? "Waiting for data" :
+                $"{session.Time(session.First)} – {session.Time(session.Now)}", Sub, 11.5);
+            dc.DrawText(title, new(left, y - 25));
+            dc.DrawText(range, new(left + span - range.Width, y - 25));
+            dc.DrawRectangle(B(active ? Line : Tint(Quiet, 130)), null, new Rect(left, y - 2, span, 4), 2, 2);
+            if (active && x > left)
+                dc.DrawRectangle(B(Tint(Accent, 175)), null, new Rect(left, y - 2, x - left, 4), 2, 2);
+            for (int i = 0; i <= 6; i++)
+                dc.DrawEllipse(B(Quiet), null, new Point(left + span * i / 6, y), 1.5, 1.5);
+            if (!active || session.Count == 0) return;
+            dc.DrawEllipse(B(Tint(Accent, 50)), null, new Point(x, y), 10, 10);
+            dc.DrawEllipse(B(Ink), new Pen(B(Card), 1.5), new Point(x, y), 6.5, 6.5);
+        }
+        if (!recordings.Split) { Segment(recordings.First, Inset, width); return; }
+        double half = (width - Break) / 2;
+        Segment(recordings.First, Inset, half);
+        Segment(recordings.Last, Inset + half + Break, half);
+        var pen = new Pen(B(Sub), 1.5);
+        double mid = Inset + width / 2;
+        foreach (var offset in new[] {-2, 2})
+            dc.DrawLine(pen, new(mid + offset - 2, y + 5), new(mid + offset + 2, y - 5));
     }
 }

@@ -79,6 +79,24 @@ Assert(test.Get(Signal.Heat, frozen) == value, "Live append preserves selected s
 var empty = new Samples(true);
 Assert(empty.Viewport(5, null).Count == 0 && empty.ChartStats(Signal.Power, 15, null).Count == 0, "Empty history");
 Console.WriteLine("OK  Timeline bounds, scrolling, live append, zoomed ranges and timestamps");
+var saved = new Samples(true);
+var tracks = new RecordingTimeline(saved, test);
+Assert(!tracks.Split && tracks.At(0, .05) == (test, test.First), "Current only");
+saved.Replace(10, Enumerable.Range(0, 60).Select(n =>
+{
+    var t = original.AddHours(-2).AddSeconds(n);
+    return new Reading(t.ToUnixTimeMilliseconds(), t, new double[12]);
+}));
+Assert(tracks.Split && tracks.At(-1, .05) == (saved, saved.First) && tracks.At(2, .05) == (test, test.Now), "Both endpoints");
+Assert(tracks.At(.5, .05) == (saved, saved.Now) && tracks.At(.51, .05) == (test, test.First), "Skip downtime");
+Assert(tracks.Step(test, test.First, -1) == (saved, saved.Now), "Step back across restart");
+Assert(tracks.Step(saved, saved.Now, 1) == (test, test.First), "Step forward across restart");
+Assert(tracks.Step(test, test.First, -60) == (saved, saved.First), "Minute step");
+Assert(tracks.Step(saved, saved.First, -1) == (saved, saved.First), "Clamp earliest");
+Assert(tracks.Step(test, test.Now, 1) == (test, test.Now), "Clamp latest");
+var priorOnly = new RecordingTimeline(saved, empty);
+Assert(!priorOnly.Split && priorOnly.At(1, .05) == (saved, saved.Now), "Waiting for first live reading");
+Console.WriteLine("OK  Shared timeline, restart boundary, keyboard steps and single sessions");
 if (args.Contains("--native"))
 {
     string local = Path.Combine(temp.Root, "local.sqlite");

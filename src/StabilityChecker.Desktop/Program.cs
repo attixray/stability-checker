@@ -33,7 +33,7 @@ static class Program
 {
     internal static string Version => typeof(Program).Assembly.GetName().Version!.ToString(3);
     internal static string? CheckPath;
-    internal static bool StartTray;
+    internal static bool StartTray, OpenPrevious;
     internal static EventWaitHandle? Activation;
     internal static string? Database;
     [STAThread]
@@ -54,6 +54,7 @@ static class Program
             Database = Path.GetFullPath(db);
         }
         StartTray = args is ["--tray"];
+        OpenPrevious = args is ["--before-restart"];
         var name = @"Local\StabilityChecker.Desktop." + WindowsIdentity.GetCurrent().User!.Value;
         if (CheckPath != null) name += ".Diagnostics." + Environment.ProcessId;
         using var act = new EventWaitHandle(false, EventResetMode.AutoReset, name + ".Activate");
@@ -195,11 +196,24 @@ sealed partial class Dashboard
         if (previous.Count > 1)
         {
             minutes = 5;
-            if (!Navigate(Key.Home, KeyModifiers.None) || CursorSlot != previous.First) throw new Exception("Home");
+            data = current;
+            Rebuild();
+            if (!Navigate(Key.Home, KeyModifiers.None) || data != previous || CursorSlot != previous.First)
+                throw new Exception("Home did not reach the earlier session");
             Navigate(Key.Right, KeyModifiers.None);
             if (CursorSlot != previous.First + 1) throw new Exception("Step");
             Navigate(Key.End, KeyModifiers.None);
-            if (CursorSlot != previous.Now || pinned.HasValue) throw new Exception("End");
+            if (data != current || CursorSlot != current.Now || pinned.HasValue) throw new Exception("End");
+            SelectTime(recordings.At(.51, .06));
+            if (data != current || CursorSlot != current.First) throw new Exception("Current boundary");
+            Navigate(Key.Left, KeyModifiers.None);
+            if (data != previous || CursorSlot != previous.Now) throw new Exception("Crossing back");
+            Navigate(Key.Right, KeyModifiers.None);
+            if (data != current || CursorSlot != current.First) throw new Exception("Crossing forward");
+            SelectTime(recordings.At(.49, .06));
+            if (data != previous || CursorSlot != previous.Now) throw new Exception("Previous boundary");
+            log.Add($"Cross-session navigation passed: {previous.Time(previous.Now)} <-> {current.Time(current.First)}");
+
             Seek(Math.Max(previous.First, previous.Now - 27));
             Render("timeline", 960, 708);
             log.Add($"Timeline: {previous.Time(previous.First)} to {previous.Time(previous.Now)}; selected {previous.Time(CursorSlot)}; CPU {previous.Get(Signal.Heat, CursorSlot)} C; power {previous.Get(Signal.Power, CursorSlot)} W");
