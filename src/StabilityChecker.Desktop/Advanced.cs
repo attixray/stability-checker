@@ -74,7 +74,7 @@ static class Advanced
             while (!owner.HasExited)
             {
                 Dictionary<string, double> data = [];
-                foreach (var hw in sensors.Hardware) NativeRecorder.Collect(hw, data);
+                NativeRecorder.Collect(sensors.Hardware, data);
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(data);
                 if (bytes.Length > 8176) return 6;
                 view.Write(0, ++seq); Thread.MemoryBarrier();

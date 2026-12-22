@@ -2,6 +2,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.Win32;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace StabilityChecker.Desktop;
 
@@ -10,6 +11,10 @@ namespace StabilityChecker.Desktop;
 sealed record ChartPreferences(string[]? Channels = null, bool Candles = false,
     string Body = nameof(CandleBody.Median), int Minutes = 60)
 {
+    // Painter's order. CPU temperature is drawn last and listed first.
+    internal static ChartPreferences FirstRun => new(
+        ["CPU_Package_W", "CPU_load_pct", "CPU_Package_C"], Minutes: 5);
+
     internal static ChartPreferences Capture(SeriesSelection selection, bool candles, CandleBody body, int minutes) =>
         new(selection.Channels.Select(signal => Samples.Keys[(int)signal]).ToArray(), candles, body.ToString(), minutes);
 
@@ -34,8 +39,12 @@ sealed record ChartPreferences(string[]? Channels = null, bool Candles = false,
 }
 
 sealed record Settings(bool Light = false, string Accent = "#FF983F", bool CloseToTray = true,
-    string? Database = null, ChartPreferences? Chart = null)
+    string? Database = null, ChartPreferences? Chart = null, LimitPlan? SavedLimits = null)
 {
+    // 1.0.13 stored the pair as a startup action. Import only the target values.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LimitPlan? StartupLimits { get; init; }
+
     internal static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StabilityChecker.Data");
     static readonly string DefaultFile = Path.Combine(Folder, "settings.json");
     internal string FileName { get; init; } = DefaultFile;
@@ -47,7 +56,14 @@ sealed record Settings(bool Light = false, string Accent = "#FF983F", bool Close
         {
             var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(file));
             if (s != null && s.Accent is "#FF983F" or "#70B7FF" or "#53DBB0" or "#BB9BFF" or "#FB869A")
-                return s with { FileName = file, Database = ValidDatabase(s.Database) };
+            {
+                var limits = s.SavedLimits ?? s.StartupLimits;
+                return s with
+                {
+                    FileName = file, Database = ValidDatabase(s.Database),
+                    SavedLimits = limits is { Valid: true } ? limits : null, StartupLimits = null
+                };
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
         return new() { FileName = file };
@@ -123,13 +139,29 @@ sealed record Settings(bool Light = false, string Accent = "#FF983F", bool Close
         return null;
     }
 }
-sealed record Batch(long Boot, Reading[] Frames, bool Reset, long PriorBoot, Reading[]? Before);
+sealed record Batch(long Boot, Reading[] Frames, bool Reset, long PriorBoot, Reading[]? Before,
+    long Earliest, Reading[][]? Older);
+// Both Poll and RecordOnly run under the store lock. Extra UI refreshes
+// must not consume extra recording space. Allow small timer jitter
+// without drifting or trying to backfill a pause.
+sealed class RecordingCadence
+{
+    long next;
+    internal void RecordIfDue(long now, Action write)
+    {
+        if (now < next) return;
+        write();
+        next = Math.Max(next + 1000, now + 960);
+    }
+}
+
 sealed class SensorStore : IDisposable
 {
     internal string Database { get; }
     internal bool External { get; }
     internal string SourceName => External ? "Background recorder" : "Built-in recorder";
     readonly object gate = new();
+    readonly RecordingCadence cadence = new();
     NativeRecorder? recorder;
     bool closed;
     public SensorStore(string? database, string? recordingFolder = null, bool readOnly = false)
@@ -168,10 +200,10 @@ sealed class SensorStore : IDisposable
     void Record()
     {
         recorder ??= new NativeRecorder(Database);
-        recorder.Tick();
+        cadence.RecordIfDue(Environment.TickCount64, recorder.Tick);
     }
 
-    // A read transaction gives both sessions a consistent boot boundary.
+    // The global oldest timestamp also invalidates cached history after eviction.
     public Batch Poll(long boot, long last, long prior)
     {
         lock (gate)
@@ -196,10 +228,18 @@ sealed class SensorStore : IDisposable
             bool reset = b != boot;
             var tail = Latest(db, tx, b);
             if (last > tail) reset = true;
-            var frames = Read(db, tx, b, reset ? 0 : last, tail);
-            Reading[]? before = p == prior && !reset ? null : p < 0 ? [] : Read(db, tx, p, 0, Latest(db, tx, p));
+            cmd.CommandText = "SELECT MIN(t) FROM samples";
+            long earliest = cmd.ExecuteScalar() is long t ? t : 0;
+            var frames = tail <= last && !reset ? [] : Read(db, tx, b, reset ? 0 : last);
+            Reading[]? before = p == prior && !reset ? null : p < 0 ? [] : Read(db, tx, p, 0);
+            Reading[][]? older = null;
+            if (reset || p != prior)
+            {
+                older = Read(db, tx, b, 0, p).GroupBy(row => row.BootId)
+                    .Select(group => group.ToArray()).OrderBy(group => group[^1].Ms).ToArray();
+            }
             tx.Commit();
-            return new(b, frames, reset, p, before);
+            return new(b, frames, reset, p, before, earliest, older);
         }
     }
     static long Latest(SqliteConnection db, SqliteTransaction tx, long boot)
@@ -210,24 +250,12 @@ sealed class SensorStore : IDisposable
         return q.ExecuteScalar() is long t ? t : 0;
     }
 
-    static Reading[] Read(SqliteConnection db, SqliteTransaction tx, long boot, long after, long tail)
+    static Reading[] Read(SqliteConnection db, SqliteTransaction tx, long boot, long after, long? excludePrior = null)
     {
-        // Bound by elapsed time before expanding gaps, independently for each boot.
-        if (tail <= after) return [];
-        long cutoff = tail - Samples.HourMs;
-        if (after < cutoff)
-        {
-            // At most one earlier row can establish a gap across the left edge.
-            // Never replay older history or bridge a break of an hour or more.
-            using var anchor = db.CreateCommand(); anchor.Transaction = tx;
-            anchor.CommandText = "SELECT MAX(t) FROM samples WHERE boot=$id AND t>$min AND t<=$cutoff";
-            anchor.Parameters.AddWithValue("$id", boot);
-            anchor.Parameters.AddWithValue("$min", Math.Max(after, cutoff - Samples.HourMs));
-            anchor.Parameters.AddWithValue("$cutoff", cutoff);
-            after = anchor.ExecuteScalar() is long t ? t - 1 : cutoff;
-        }
         using var q = db.CreateCommand(); q.Transaction = tx;
-        q.CommandText = "SELECT t,stamp,data FROM samples WHERE boot=$id AND t>$t ORDER BY t DESC LIMIT 3600";
+        string scope = excludePrior.HasValue ? "boot NOT IN ($id,$prior)" : "boot=$id";
+        q.CommandText = $"SELECT t,stamp,data,boot FROM samples WHERE {scope} AND t>$t ORDER BY t";
+        if (excludePrior.HasValue) q.Parameters.AddWithValue("$prior", excludePrior.Value);
         q.Parameters.AddWithValue("$id", boot); q.Parameters.AddWithValue("$t", after);
         var readings = new List<Reading>();
         using var cursor = q.ExecuteReader();
@@ -249,9 +277,8 @@ sealed class SensorStore : IDisposable
                     }
             }
             catch (JsonException) { /* keep a visible gap at this timestamp */ }
-            readings.Add(new(ms, stamp, values));
+            readings.Add(new(ms, stamp, values, BootId: cursor.GetInt64(3)));
         }
-        readings.Reverse();
         return readings.ToArray();
     }
     public void Dispose()

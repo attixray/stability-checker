@@ -38,10 +38,10 @@ sealed class TracePlot : Control
         if (w < 15 || h < 8) return;
         var meta = Samples.Definitions[signal];
         var color = Tone(meta.Color);
-        var series = data.Window(signal).Series;
         int? pinned = focus?.Invoke();
-        var (start, n, end) = data.Viewport(count / 60, pinned);
-        var stats = Samples.Summary(series.AsSpan(start, n));
+        var (index, n, end) = data.Viewport(count / 60, pinned);
+        var series = data.Series(signal, index, n);
+        var stats = Samples.Summary(series);
         if (stats.Count == 0)
         {
             if (!mini)
@@ -124,8 +124,8 @@ sealed class TracePlot : Control
         };
         int chunk = Math.Max(1, (int)Math.Ceiling(n / (right - left) * (mini ? 2.45 : 2.1)));
         var stroke = new Pen(B(color), mini ? 1.5 : 2.05, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
-        Point At(int index) => new(X(index), Y(series[start + index]));
-        foreach (var segment in Samples.LineSegments(series, start, n, chunk))
+        Point At(int index) => new(X(index), Y(series[index]));
+        foreach (var segment in Samples.LineSegments(series, 0, n, chunk))
         {
             var first = At(segment[0]);
             if (segment.Count == 1)
@@ -164,9 +164,9 @@ sealed class TracePlot : Control
         if (mini) { MarkExtremes(); return; }
         for (int k = 0; k < n;)
         {
-            if (double.IsFinite(series[start + k])) { k++; continue; }
+            if (double.IsFinite(series[k])) { k++; continue; }
             int gap = k++;
-            while (k < n && !double.IsFinite(series[start + k])) k++;
+            while (k < n && !double.IsFinite(series[k])) k++;
             dc.FillRectangle(B(Tint("#EBAF52", 33)), new Rect(X(gap), top, Math.Max(2, X(Math.Min(k, n - 1)) - X(gap)), bottom - top));
         }
         MarkExtremes();
@@ -193,7 +193,7 @@ sealed class TracePlot : Control
         if (hover.HasValue) mi = (int)Math.Round((hover.Value.X - left) * (n - 1) / (right - left));
         if (mi >= 0 && mi < n)
         {
-            double x = X(mi), v = series[start + mi]; bool missing = double.IsNaN(v);
+            double x = X(mi), v = series[mi]; bool missing = double.IsNaN(v);
             dc.DrawLine(new Pen(B(Quiet), 1, new DashStyle([3, 3], 0)), new(x, top), new(x, bottom));
             if (!missing) dc.DrawEllipse(B(mi == dipIdx ? MinColor : mi == peakIdx ? MaxColor : color), new Pen(B(Card), 2), new Point(x, Y(v)), 5.2, 5.2);
             string tag = mi == dipIdx && mi == peakIdx ? "Min / Max " : mi == dipIdx ? "Min " : mi == peakIdx ? "Max " : "";

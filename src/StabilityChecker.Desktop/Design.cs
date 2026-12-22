@@ -86,6 +86,21 @@ static class UI
             BorderThickness = border == null ? default : new Thickness(1),
             Padding = pad
         };
+    // The title bar, footer and modal scrim must stay inside the same outline.
+    internal static Border WindowFrame(Control content, string fill, Thickness padding = default, bool square = false)
+    {
+        var frame = Box(content, fill, square ? 0 : 12, Line, padding);
+        frame.ClipToBounds = true;
+        return frame;
+    }
+
+    internal static void ConfigureWindow(Window window)
+    {
+        window.SystemDecorations = SystemDecorations.None;
+        window.TransparencyLevelHint = [WindowTransparencyLevel.Transparent];
+        window.Background = Brushes.Transparent;
+    }
+
     internal static Border Dot(string color, double n = 8) => new() { Background = B(color), CornerRadius = new(10), Width = n, Height = n, VerticalAlignment = VerticalAlignment.Center };
     internal static Border Rule(bool upright = false) => upright ? new Border { Background = B(Line), Width = 1, Height = 19, VerticalAlignment = VerticalAlignment.Center }
         : new Border { Height = 1, Background = B(Line) };
@@ -142,6 +157,8 @@ static class UI
         ["gear"] = "M10 2H14L14.8 4.5L17 5.5L19.6 4.8L21.6 8.2L20 10.3V13.7L21.6 15.8L19.6 19.2L17 18.5L14.8 19.5L14 22H10L9.2 19.5L7 18.5L4.4 19.2L2.4 15.8L4 13.7V10.3L2.4 8.2L4.4 4.8L7 5.5L9.2 4.5ZM15.5 12A3.5 3.5 0 1 1 8.5 12A3.5 3.5 0 1 1 15.5 12",
         ["thermo"] = "M9 14V5A3 3 0 0 1 15 5V14A5 5 0 1 1 9 14M12 9V18M18 5H21M18 9H20",
         ["warning"] = "M10.3 4Q12 1 13.7 4L22 18Q23 21 20 21H4Q1 21 2 18ZM12 9V13M12 16V17",
+        ["reload"] = "M3 4V10H9M3 10A9 9 0 1 1 5 18",
+        ["erase"] = "M3 14L14 3Q15 2 16 3L21 8Q22 9 21 10L11 20H8L3 15ZM8 9L15 16M11 20H22",
         ["history"] = "M3 4V10H9M3 10A9 9 0 1 1 5 18M12 7V12L15.5 14",
         ["home"] = "M3 3H10V12H3ZM14 3H21V8H14ZM14 12H21V21H14ZM3 16H10V21H3Z",
         ["time"] = "M21.5 12A9.5 9.5 0 1 1 2.5 12A9.5 9.5 0 1 1 21.5 12M12 7V12L16 14",

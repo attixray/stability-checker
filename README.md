@@ -1,6 +1,6 @@
 # Stability Checker
 
-Stability Checker records the last hour of Windows hardware readings so you can look back after a restart. Follow CPU usage, temperature and power, fan speeds, GPU temperature and voltages in the system tray or on a live chart. Select a minimum or maximum to see exactly when it happened.
+Stability Checker records Windows hardware readings in a size-limited database so you can look back after a restart. Follow CPU usage, temperature and power, fan speeds, GPU temperature and voltages in the system tray or on a live chart. Select a minimum or maximum to see exactly when it happened.
 
 **[Download the Windows x64 installer](https://github.com/attixray/stability-checker/releases/latest/download/StabilityChecker-win-Setup.exe)** · [Release notes](https://github.com/attixray/stability-checker/releases/latest) · [MIT license](LICENSE)
 
@@ -10,10 +10,28 @@ Stability Checker records the last hour of Windows hardware readings so you can 
 
 ## First recording
 
-1. Run `StabilityChecker-win-Setup.exe`. The app installs for the current Windows user and includes the .NET runtime. The app and installer are unsigned.
+1. Run `StabilityChecker-win-Setup.exe`. The app installs for the current Windows user and includes the .NET runtime. You can leave the [optional CPU power service](#optional-windows-service) unchecked for monitoring only. The app and installer are unsigned.
 2. Open **Settings**. For additional CPU and motherboard sensors, choose **Install PawnIO** if offered. The app downloads the signed [PawnIO installer](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0) and checks its SHA-256 digest. Approve the installation in Windows, then choose **Enable sensors** to start the elevated reader for this session. Available sensors depend on your hardware and permissions.
 3. Turn on **Start at sign-in** and leave **When closing → Hide to tray** selected. The dashboard starts in the notification area after you sign in. Click its icon to reopen it. The built-in recorder runs while the app is open or in the tray. Enable elevated sensor access again after restarting the app if needed.
 4. After a reboot, drag left to **Before restart** on the timeline or use **Current session → Before restart**. This view becomes available once a recording exists from the previous boot. It can contain readings from a normal shutdown or an unexpected restart.
+
+## CPU power limits
+
+On the Intel Core i7-14700K with PawnIO and the [optional Windows service](#optional-windows-service) installed, open **Settings → Power limits**. The modal dialog reads the active limits immediately and every three seconds until closed. The fields and the option to enable startup become available after a valid, unlocked reading. The live reading can change while you edit without replacing your draft. The startup row shows which limits the service will use, even when they differ from the live limits. PL1 limits average CPU package power over sustained work. PL2 responds to short power spikes. For example, 180 W / 220 W allows an extra 40 W for bursts, while 180 W / 180 W provides no extra burst allowance. Brief overshoots can still occur. For example, a PL1 time constant (Tau) of 56 seconds controls how quickly the average responds, while a PL2 register window of 2.44 milliseconds relates to short spikes. Neither sets a fixed duration for turbo. The dialog displays the time windows from the CPU register. These limits apply to CPU package power only. See [Intel's package power control definitions](https://cdrdv2-public.intel.com/743844/743844-015.pdf#page=77). Enter 125–253 W for each, with PL1 at or below PL2. Press **OK** to apply and save edited limits and return to Settings. **Cancel**, **Esc** and **×** discard unconfirmed edits. The service checks the package lock and verifies writes twice. It leaves the time windows and BIOS settings unchanged. **Remove override** queues a reset. Choose **Undo** to cancel it. Confirming with **OK** turns off the startup profile and restores the PL1 and PL2 values that were active before Stability Checker first changed them during this Windows boot. The protected rollback record expires on reboot. If no record exists or a different controller has changed the pair, the service leaves the live values alone.
+
+Turn on **Apply saved targets at Windows startup** and press **OK** to use the displayed limits at startup. When enabled, confirming new limits updates that profile. Changing just the startup switch and confirming it leaves the active limits alone. The service applies its profile once when it starts, including before Windows sign-in. Switching it off prevents future startup writes. Restart Windows to let firmware initialize the limits again, or confirm **Remove override** to undo the change immediately. Firmware and other power controls can override the MSR values.
+
+### Optional Windows service
+
+Run the Windows x64 setup and select **Install CPU power service (optional)** to add **Stability Checker Power** (`StabilityCheckerPower`). This option is off by default and requires an Intel Core i7-14700K. The desktop and the service each include a .NET runtime. No SDK, PowerShell scripts or separate runtime installation are needed.
+
+1. If PawnIO is missing, setup offers to download its official installer from GitHub. It checks the SHA-256 digest before launching it. Finish the driver installation and approve the Windows prompt. If the driver needs a reboot, run setup again after restarting Windows.
+2. Approve the service prompt with the same Windows administrator account. Declining the driver or service leaves the desktop installed. On a new installation, the startup profile is off and the service does not change CPU limits.
+3. To add the service later or update it, run the full setup again and select the optional service checkbox. A service update keeps your settings and restarts the service only if it was running. An enabled startup profile is applied when it restarts. Silent setup (`--silent`) and in-app updates install the desktop only.
+
+The installer places the service under `Program Files\StabilityChecker.PowerService` with write access restricted to administrators and SYSTEM. The service runs as LocalSystem with a restricted privilege list and depends on PawnIO. It accepts a fixed set of commands from the installing Windows account and SYSTEM over a local named pipe. Any process running as that user can request these operations. There is no network listener or general register API. If the service is unavailable, the controls report an error without requesting elevation.
+
+Desktop updates and uninstallation leave the service installed. To remove it, turn off **Apply saved targets at Windows startup**, then run `Stop-Service StabilityCheckerPower` and `Remove-Service StabilityCheckerPower` in an elevated PowerShell 7 session. Once the service is gone, remove its installation folder. Reboot to restore the firmware limits.
 
 ## Compare sensors
 
@@ -33,7 +51,7 @@ The overview uses orange for CPU temperature, cyan for CPU power, gray for total
 
 ## Read a candle chart
 
-On first launch, Stability Checker shows **CPU temperature** in **Line** mode. Select **Candles** for the **Median** view. Each wick reaches the lowest and highest valid readings. The **5 min**, **15 min** and **60 min** views use 5-, 15- and 60-second periods respectively.
+On first launch, Stability Checker shows **CPU temperature**, **CPU usage** and **CPU power** together in **Line** mode over the last **5 minutes**. The temperature trace is on top. Select **Candles** for the **Median** view. Each wick reaches the lowest and highest valid readings. The **5 min**, **15 min** and **60 min** views use 5-, 15- and 60-second periods respectively.
 
 | Mode | Body | Horizontal mark |
 | --- | --- | --- |
@@ -56,17 +74,17 @@ Stability Checker saves the selected sensors in layer order, the **Line** or **C
 
 ## Rewind the timeline
 
-Drag the **Timeline** handle below the chart or click a point on the graph. When both recordings are available, the left segment covers **Before restart** and the right segment covers **Current session**. Each has its own time scale. Drag across the break to skip the unrecorded interval. The chart, statistics and CSV export use the selected session. The cards and the **Selected** column show the readings for that second. Switch sensors to compare them at the same time. The 5- and 15-minute charts follow the selection, while the cards and table keep their one-hour ranges.
+Drag the **Timeline** handle below the chart or click a point on the graph. When earlier boots are available, the left segment covers the retained history before the last restart and the right segment covers **Current session**. Marks on the left separate older boots. The session menu lists each retained boot. Each has its own time scale. Drag across the break to skip the unrecorded interval. The chart, statistics and CSV export use the selected session. The cards and the **Selected** column show the readings for that second. Switch sensors to compare them at the same time. The 5-, 15- and 60-minute charts follow the selection. The cards and table summarize the last hour of the selected session.
 
 - Use the arrow buttons, **Left / Right** or the mouse wheel over the timeline to step one second. Hold **Shift** to move by a minute with the keyboard or wheel.
-- Press **Home** for the earliest retained reading across both sessions and **End** for the newest. A single step across the break moves directly between the last pre-restart reading and the first post-restart reading.
+- Press **Home** for the earliest retained reading across all saved sessions and **End** for the newest. A single step across the break moves directly between the last pre-restart reading and the first post-restart reading.
 - Select **Live** to leave history and return to the current session. Recording continues while you inspect earlier readings.
 
 ![Before restart with the timeline on a selected second and a five-minute voltage chart](docs/images/timeline.png)
 
 ## Investigate a reading
 
-In **Min & Max**, select **5 min**, **15 min** or **60 min**. Blue dots mark the lowest reading and red dots mark the highest. Select a value or its timestamp to locate the first occurrence on the chart. Missing measurements appear as gaps and are excluded from calculations. If the recorder retains a reading just before the one-hour window, the chart can show a gap that began before the window. That earlier reading stays out of the statistics and CSV export.
+In **Min & Max**, select **5 min**, **15 min** or **60 min**. Blue dots mark the lowest reading and red dots mark the highest. Select a value or its timestamp to locate the first occurrence on the chart. Missing measurements appear as gaps and are excluded from calculations. Long gaps are shown as breaks. The raw CSV includes all retained measurements for the selected boot, regardless of chart zoom.
 
 ![Min and Max view with timestamps for the lowest and highest values across twelve sensors](docs/images/ranges.png)
 
@@ -95,9 +113,11 @@ Values marked **EST** are estimates. On the Gigabyte B760 DS3H DDR4 with an IT86
 
 ## Local storage and updates
 
-The built-in recorder samples approximately once per second. It keeps up to an hour from the current boot and the last available hour from the preceding boot in `%LocalAppData%\StabilityChecker.Data\sensors.sqlite`. Settings and sensor data stay on the PC. Uninstalling the app leaves the recordings in place.
+The built-in recorder samples approximately once per second. **Settings → Database size limit** sets the maximum size of `%LocalAppData%\StabilityChecker.Data\sensors.sqlite` in decimal MB. The default is **20 MB**. Enter a whole number from 1 to 500 and choose **Apply**. Reducing the limit requires confirmation and can permanently remove older measurements. The writer reads the new setting on its next sample.
 
-If you already use a compatible background recorder, **Settings → Data source → Choose file** opens its SQLite database read-only. Choosing the built-in database switches back to local recording. **Auto** restores discovery. When the status bar shows **Background recorder**, that process manages recording, permissions and retention separately.
+The limit applies to the main database file, rounded down to whole SQLite pages. The WAL, shared memory, temporary files and CSV exports are separate. At capacity, the recorder reuses space from the oldest readings across all boots. There is no fixed time, row or boot count cutoff. Available history depends on sensor count and sampling rate. Settings and sensor data stay on the PC. Uninstalling the app leaves the recordings in place.
+
+If you already use a compatible background recorder, **Settings → Data source → Choose file** opens its SQLite database read-only. Choosing the built-in database switches back to local recording. **Auto** restores discovery. When the status bar shows **Background recorder**, that process manages recording and permissions. The compatible auto-discovered recorder also reads its size setting from a `.limit-mb` file alongside its database. Other external databases are read-only and manage retention independently.
 
 The app checks GitHub Releases only when you choose **Settings → Updates → Check for updates**. If a newer version is available, choose **Apply & restart** to download it and restart the app. Monitoring works offline. Update checks and the optional driver download require internet access.
 
@@ -112,10 +132,10 @@ dotnet run --project tests/StabilityChecker.Checks -c Release --no-build
 dotnet run --project src/StabilityChecker.Desktop -c Release --no-build
 ```
 
-To run the checks and build the self-contained Windows installer and update feed, use a fresh version number for each release.
+To run the checks and build the Windows installer and update feed, use a fresh version number for each release. The packaging script compiles a small WPF setup wizard with the .NET Framework compiler included with Windows. The wizard embeds the Velopack desktop installer and the self-contained power service.
 
 ```powershell
-./scripts/Pack.ps1 -Version 1.0.12
+./scripts/Pack.ps1 -Version 1.0.20
 ```
 
 Publish the three files from `artifacts/releases/<version>/` together in the same GitHub release. Users only need the setup EXE. Velopack reads `releases.win.json` and downloads the matching full `.nupkg` for in-app updates.

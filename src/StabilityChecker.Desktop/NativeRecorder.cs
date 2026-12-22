@@ -12,6 +12,7 @@ sealed class NativeRecorder : IDisposable
 {
     readonly SqliteConnection db;
     readonly long boot;
+    readonly RecordingBudget budget;
     readonly Computer computer = new() { IsGpuEnabled = true };
     readonly SystemMeters meters = new();
     bool hardware;
@@ -21,6 +22,7 @@ sealed class NativeRecorder : IDisposable
         boot = Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters",
             "BootId", null) is int id ? (uint)id : throw new InvalidOperationException("Windows boot identifier unavailable.");
         db = SensorStore.Open(path, false);
+        budget = new RecordingBudget(db, path);
         try
         {
             using var q = db.CreateCommand();
@@ -37,7 +39,18 @@ sealed class NativeRecorder : IDisposable
     static readonly bool UseBoardProfile = string.Equals(
         Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS", "BaseBoardProduct", "") as string,
         "B760 DS3H DDR4", StringComparison.OrdinalIgnoreCase);
-    internal static void Collect(IHardware hw, Dictionary<string, double> d)
+    // An unavailable device only leaves a gap for its own readings. Keep
+    // sampling the other devices and try the failed device again next tick.
+    internal static void Collect(IEnumerable<IHardware> devices, Dictionary<string, double> d)
+    {
+        foreach (var hw in devices)
+        {
+            try { CollectDevice(hw, d); } catch (Exception) { }
+            try { Collect(hw.SubHardware, d); } catch (Exception) { }
+        }
+    }
+
+    static void CollectDevice(IHardware hw, Dictionary<string, double> d)
     {
         hw.Update();
         bool gpu = hw.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel;
@@ -73,18 +86,20 @@ sealed class NativeRecorder : IDisposable
                 }
             }
         }
-        foreach (var sub in hw.SubHardware) Collect(sub, d);
     }
     public void Tick()
     {
         Dictionary<string, double> d = [];
         meters.Read(d);
-        if (hardware) foreach (var hw in computer.Hardware)
-        {
-            try { Collect(hw, d); } catch { /* an unavailable sensor must never become a false zero */ }
-        }
+        if (hardware) Collect(computer.Hardware, d);
         Advanced.Read(d);
         var now = DateTimeOffset.Now;
+        string json = JsonSerializer.Serialize(d);
+        budget.Write(() => Insert(now, json));
+    }
+
+    void Insert(DateTimeOffset now, string json)
+    {
         using var tx = db.BeginTransaction();
         using var q = db.CreateCommand(); q.Transaction = tx;
         q.CommandText = """
@@ -92,15 +107,11 @@ sealed class NativeRecorder : IDisposable
               WHERE which='current' AND boot<>$boot AND EXISTS(SELECT 1 FROM samples s WHERE s.boot=boots.boot);
             INSERT OR REPLACE INTO boots VALUES('current',$boot);
             INSERT OR REPLACE INTO samples VALUES($ms,$boot,$stamp,$data);
-            DELETE FROM samples WHERE boot NOT IN (SELECT boot FROM boots)
-              OR (boot=$boot AND (t<=$ms-3600000 OR t>$ms));
-            DELETE FROM samples WHERE boot=$boot AND t <=
-              (SELECT t FROM samples WHERE boot=$boot ORDER BY t DESC LIMIT 1 OFFSET 3600);
             """;
         q.Parameters.AddWithValue("$boot", boot);
         q.Parameters.AddWithValue("$ms", now.ToUnixTimeMilliseconds());
         q.Parameters.AddWithValue("$stamp", now.ToString("o"));
-        q.Parameters.AddWithValue("$data", JsonSerializer.Serialize(d));
+        q.Parameters.AddWithValue("$data", json);
         q.ExecuteNonQuery(); tx.Commit();
     }
     public void Dispose()

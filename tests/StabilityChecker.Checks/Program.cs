@@ -1,4 +1,5 @@
 using StabilityChecker.Desktop;
+using LibreHardwareMonitor.Hardware;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -48,7 +49,7 @@ using (var writer = SensorStore.Open(dbpath, false))
     Insert(writer, 3, 20000, 38);
     var after = source.Poll(first.Boot, live.LastMs, first.PriorBoot);
     Assert(after.Boot == 3 && after.Reset && after.Before?.Length == 5 && after.Frames.Length == 1, "Restart rollover");
-    // Each session has a different tail. Bound sparse history before gap expansion.
+    // Earlier readings stay navigable even outside the last-hour statistics.
     Insert(writer, 2, 11 - 3600, 9);
     Insert(writer, 3, 20000 - 3600, 10);
     Insert(writer, 3, 20000 - 3599, 20);
@@ -57,7 +58,7 @@ using (var writer = SensorStore.Open(dbpath, false))
     var priorHour = new Samples(true); priorHour.Replace(bounded.PriorBoot, bounded.Before!);
     Assert(bounded.Before?.Length == 6 && bounded.Frames.Length == 3 &&
         hour.Window(Signal.Heat).Stats.Min == 20 && priorHour.Window(Signal.Heat).Stats.Count == 4 &&
-        hour.Millisecond(hour.First) > bounded.Frames[^1].Ms - Samples.HourMs, "One anchor per boot outside stats");
+        hour.Millisecond(hour.First) == bounded.Frames[0].Ms, "Retain the entire boot outside the statistics window");
     var resumed = source.Poll(3, start, 2);
     Assert(!resumed.Reset && resumed.Before == null && resumed.Frames.Length == 3, "Resume after long pause");
     q.CommandText = "DELETE FROM samples WHERE boot=3"; q.ExecuteNonQuery();
@@ -80,17 +81,15 @@ using (var source = new SensorStore(dbpath))
     }
     void VerifyHour(Samples data)
     {
-        Assert(data.Count == 3600 && data.Millisecond(data.First) == start + (origin + 601) * 1000L,
-            "The first in-range gap starts one second after the cutoff");
-        Assert(data.Events().Count(e => e.Title == "Temperature gap") == 2 &&
-            data.Events().Where(e => e.Title == "Temperature gap").All(e => e.Detail == "1,799 missing samples"),
-            "Keep both gaps when the first crosses the cutoff");
-        Assert(data.Window(Signal.Heat).Stats is { Count: 2, Max: 42 } && data.Export().Trim().Split('\n').Length == 3,
-            "Never include the anchor or gap placeholders in statistics or exports");
+        Assert(data.Millisecond(data.First) == start + (origin - 12000) * 1000L && data.Count < 20,
+            "Retain sparse history without expanding every missing second");
+        Assert(data.Events().Count(e => e.Title == "Temperature gap") == 4, "Keep all gaps");
+        Assert(data.Window(Signal.Heat).Stats is { Count: 2, Max: 42 } && data.Export().Trim().Split('\n').Length == 6,
+            "Last hour statistics and complete export without gap placeholders");
     }
     VerifyHour(live);
     var batch = source.Poll(-1, 0, -1);
-    Assert(batch.Frames.Length == 3, "Only one out-of-window anchor is fetched");
+    Assert(batch.Frames.Length == 5, "No cutoff on older readings");
     var reopened = new Samples(false); reopened.Replace(batch.Boot, batch.Frames);
     VerifyHour(reopened);
     Assert(reopened.Export() == live.Export(), "Consistent raw history after reopening");
@@ -106,7 +105,7 @@ using (var source = new SensorStore(dbpath))
     Insert(writer, 4, origin + 13600, 55);
     var one = source.Poll(-1, 0, -1);
     reopened.Replace(one.Boot, one.Frames);
-    Assert(reopened.Count == 1 && reopened.Get(Signal.Heat, reopened.Now) == 55, "No synthetic hour after long downtime");
+    Assert(reopened.Count == 4 && reopened.Get(Signal.Heat, reopened.Now) == 55, "No synthetic hour after long downtime");
     Console.WriteLine("OK  Matching gap history live, reopened, resumed and before restart");
 }
 double[] spikes = [1234, 45, 100, 30, 45, 45, 31, 99, 45, 44, double.NaN, 80, double.NaN, 42, 42, 42, -1];
@@ -123,7 +122,7 @@ test.Replace(11, Enumerable.Range(0, 3900).Select(n =>
     var ts = original.AddSeconds(n);
     return new Reading(ts.ToUnixTimeMilliseconds(), ts, Enumerable.Repeat((double)n, 12).ToArray());
 }));
-Assert(test.Count == 3600 && test.StatsFor(Signal.Heat, 60).Min == 300 && test.StatsFor(Signal.Heat, 15).Min == 3000 && test.StatsFor(Signal.Heat, 5).Min == 3600, "Window boundaries");
+Assert(test.Count == 3900 && test.StatsFor(Signal.Heat, 60).Min == 300 && test.StatsFor(Signal.Heat, 15).Min == 3000 && test.StatsFor(Signal.Heat, 5).Min == 3600, "Window boundaries");
 Console.WriteLine("OK  Exact 5, 15 and 60 minute ranges");
 Assert(test.SlotAt(-1) == test.First && test.SlotAt(1.1) == test.Now, "Timeline bounds");
 foreach (int range in new[] {5, 15, 60})
@@ -135,7 +134,7 @@ foreach (int slot in new[] {test.First, test.First + 1, test.SlotAt(.5), test.No
     var stats = test.ChartStats(Signal.Heat, range, slot);
     Assert(stats.Min == test.Get(Signal.Heat, firstSlot) && stats.Max == test.Get(Signal.Heat, last), "Chart matches viewport");
     Assert(test.MinTime(stats) == test.Time(firstSlot) && test.MaxTime(stats) == test.Time(last), "Absolute extrema times");
-    Assert(test.Window(Signal.Heat).Series[index] == stats.Min, "Viewport array offset");
+    Assert(test.Series(Signal.Heat, index, length)[0] == stats.Min, "Viewport array offset");
 }
 var frozen = test.SlotAt(.5);
 var value = test.Get(Signal.Heat, frozen);
@@ -239,8 +238,13 @@ Console.WriteLine("OK  Median with quartiles, population SD and clipping, first/
 string settingsPath = Path.Combine(temp.Root, "settings.json");
 var fresh = Settings.Load(settingsPath);
 var restored = new SeriesSelection();
-Assert((fresh.Chart ?? new ChartPreferences()).Restore(restored) == ((CandleBody?)null, CandleBody.Median, 60)
-    && restored.Channels.SequenceEqual(new[]{ Signal.Heat }), "Fresh install opens CPU temperature in Line mode");
+Assert((fresh.Chart ?? ChartPreferences.FirstRun).Restore(restored) == ((CandleBody?)null, CandleBody.Median, 5)
+    && restored.Channels.SequenceEqual(new[]{ Signal.Power, Signal.Load, Signal.Heat }),
+    "Fresh install opens a five-minute CPU comparison with temperature on top");
+var single = new SeriesSelection { Single = Signal.Heat };
+Assert((fresh with { Chart = ChartPreferences.Capture(single, false, CandleBody.Median, 60) }).Save()
+    && Settings.Load(settingsPath).Chart!.Restore(restored).Minutes == 60 &&
+    restored.Channels.SequenceEqual(new[] { Signal.Heat }), "Saved single chart takes precedence on subsequent launches");
 File.WriteAllText(settingsPath, """{"Light":true,"Accent":"#BB9BFF","CloseToTray":false,"Database":"example.sqlite"}""");
 var legacy = Settings.Load(settingsPath);
 Assert(legacy.Chart == null && legacy.Light && legacy.Database == "example.sqlite" && !legacy.CloseToTray, "Read pre-chart preferences");
@@ -296,6 +300,209 @@ Console.WriteLine("OK  Saved own database, explicit source switches, diagnostics
 File.WriteAllText(settingsPath, "{");
 Assert(Settings.Load(settingsPath).Chart == null, "Invalid JSON fallback");
 Console.WriteLine("OK  First run, legacy settings, layer order, chart modes, preferred candles, ranges and invalid files");
+const ulong originalLimits = 0x004387E800DF87E8UL;
+var targetLimits = PowerLimits.Encode(originalLimits, 180, 180);
+var windows = PowerLimits.Windows(0xA0E03UL, targetLimits);
+Assert(windows.Tau == "56 s" && windows.Burst == "2.44 ms" &&
+    windows == PowerLimits.Windows(0xA0E03UL, originalLimits), "Time exponent, fraction and unit preserved");
+Assert(targetLimits == 0x004385A000DF85A0UL && PowerLimits.Pack(targetLimits) == 47187360 &&
+    PowerLimits.Encode(targetLimits, 253, 253) == originalLimits, "Preserve time windows, enable bits and clamp");
+foreach (var blocked in new[] { originalLimits | (1UL << 63), originalLimits & ~(1UL << 15), originalLimits & ~(1UL << 47) })
+{
+    try { PowerLimits.Encode(blocked, 180, 180); throw new Exception("Write should be blocked"); }
+    catch (InvalidOperationException) { }
+}
+Assert(!PowerLimits.Valid(124, 180) && !PowerLimits.Valid(181, 180) && !PowerLimits.Valid(180, 254)
+    && PowerLimits.Valid(125, 253), "Reject invalid package limits");
+File.WriteAllText(settingsPath, """{"Light":true,"StartupLimits":{"PL1":150,"PL2":180}}""");
+var migrated = Settings.Load(settingsPath);
+Assert(migrated.Light && migrated.SavedLimits == new LimitPlan(150, 180) && migrated.StartupLimits == null,
+    "Migrate startup limits to inert targets");
+Assert(migrated.Save() && !File.ReadAllText(settingsPath).Contains("StartupLimits") &&
+    Settings.Load(settingsPath).SavedLimits == migrated.SavedLimits, "No automatic action in saved preferences");
+Assert(fresh.SavedLimits == null && (fresh with { SavedLimits = new(180, 190) }).Save() &&
+    Settings.Load(settingsPath).SavedLimits == new LimitPlan(180, 190), "Manual targets round trip");
+Console.WriteLine("OK  Power limits, lock, units, migration and manual targets");
+foreach (var operation in new[] { new LimitRequest(LimitAction.Read), new LimitRequest(LimitAction.Apply, 150, 180),
+    new LimitRequest(LimitAction.EnableBoot, 150, 180), new LimitRequest(LimitAction.DisableBoot), new LimitRequest(LimitAction.Restore) })
+    Assert(LimitRequest.TryParse(operation.Encode(), out var parsed) && parsed == operation, "Power service request");
+foreach (byte[] bad in new byte[][] {
+    [], [83,67,80,1,1,150,180,0], [83,67,80,1,2,124,180,0], [83,67,80,1,2,151,150,0],
+    [83,67,80,1,2,150,254,0], [83,67,80,1,5,150,180,0], [83,67,80,1,3,180,150,0], [83,67,80,1,4,0,180,0], [83,67,80,2,1,0,0,0], [83,67,80,1,1,0,0,1] })
+    Assert(!LimitRequest.TryParse(bad, out _), "Invalid power service requests must be rejected");
+var bootRequest = new LimitRequest(LimitAction.EnableBoot, 150, 180);
+Assert(LimitRequest.BootProfile(bootRequest.Encode()) == bootRequest &&
+    LimitRequest.BootProfile(new LimitRequest(LimitAction.Apply, 150, 180).Encode()) == null &&
+    LimitRequest.BootProfile(new byte[8]) == null && LimitRequest.BootProfile(null) == null, "Strict startup opt-in");
+var reply = new LimitReply(PowerLimits.Pack(targetLimits), 0xA0E03UL, targetLimits);
+Assert(LimitReply.Parse(reply.Encode()) == reply, "Power service readback");
+var corrupt = reply.Encode();
+corrupt[4] ^= 1;
+try { LimitReply.Parse(corrupt); throw new Exception("Inconsistent power response"); }
+catch (InvalidDataException) { }
+Console.WriteLine("OK  Power service commands, validation and readback");
+// Simulated hardware, deliberately different from both the app maximum and the saved pair.
+{
+    const int boot = 42;
+    ulong baseline = PowerLimits.Encode(originalLimits, 170, 223);
+    ulong hardware = baseline;
+    PowerOverride? snapshot = null;
+    int writes = 0;
+    var undo = new LimitRequest(LimitAction.Restore);
+    LimitReply Change(LimitRequest cmd) => PowerOverride.Change(cmd, 0xA0E03UL, hardware, boot, snapshot,
+        state => snapshot = state, () => hardware, v => { hardware = v; writes++; });
+    Assert(Change(undo).Code == -9 && writes == 0, "Never invent a fallback limit");
+    Change(new(LimitAction.Apply, 150, 180));
+    Assert(snapshot != null && snapshot.Baseline == (baseline & PowerLimits.Fields), "Save original on first write");
+    var encoded = snapshot!.Encode();
+    Assert(PowerOverride.Decode(encoded, boot + 1) == null && PowerOverride.Decode(new byte[5], boot) == null,
+        "Ignore previous boot and incomplete snapshots");
+    snapshot = PowerOverride.Decode(encoded, boot);
+    Change(new(LimitAction.Apply, 140, 160));
+    hardware ^= 1UL << 18;
+    Assert(Change(undo).Limits == (baseline ^ (1UL << 18)) && snapshot == null && writes == 3,
+        "Restore exact initial fields across service restart, preserving current time windows");
+    Change(new(LimitAction.Apply, 150, 180));
+    hardware = PowerLimits.Encode(hardware, 135, 178);
+    Assert(Change(undo).Code == -10 && writes == 4, "Do not overwrite another controller");
+    hardware |= PowerLimits.Lock;
+    Assert(Change(undo).Code >= (1 << 30) && writes == 4, "Do not change locked limits");
+    Console.WriteLine("OK  Undo first override, service restart, other controller, lock and boot isolation");
+}
+// A competing controller can choose the same pair between our two comparisons.
+{
+    const int boot = 43;
+    var request = new LimitRequest(LimitAction.Apply, 135, 170);
+    var other = PowerLimits.Encode(originalLimits, request.PL1, request.PL2);
+    var previous = new PowerOverride(boot, targetLimits & PowerLimits.Fields, originalLimits & PowerLimits.Fields);
+    foreach (var before in new PowerOverride?[] { null, previous })
+    {
+        PowerOverride? state = before;
+        int reads = 0, writes = 0;
+        var failed = PowerOverride.Change(request, 3, originalLimits, boot, state, x => state = x,
+            () => ++reads == 1 ? originalLimits : other, _ => writes++);
+        Assert(failed.Code == -5 && state == before && writes == 0, "Undo pre-write journal on compare failure");
+        var restore = PowerOverride.Change(new(LimitAction.Restore), 3, other, boot, state,
+            x => state = x, () => other, _ => writes++);
+        Assert(restore.Code == (before == null ? -9 : -10) && writes == 0, "Never restore another controller's write");
+        reads = 0;
+        try
+        {
+            PowerOverride.Change(request, 3, originalLimits, boot, state, x => state = x,
+                () => ++reads == 1 ? originalLimits : throw new IOException(), _ => writes++);
+            throw new Exception("Expected a failed final read");
+        }
+        catch (IOException) { }
+        Assert(state == before && writes == 0, "Restore journal on pre-write read exception");
+        PowerOverride.Change(request, 3, originalLimits, boot, state, x => state = x,
+            () => originalLimits, _ => throw new IOException());
+        Assert(state?.Pending == (other & PowerLimits.Fields), "Keep recovery data after an attempted write");
+    }
+    Console.WriteLine("OK  No false ownership after a pre-write race, interrupted-write recovery");
+}
+{
+    var timing = new RecordingCadence();
+    int writes = 0;
+    for (long ms = 10000; ms < 3610000; ms += 50)
+        timing.RecordIfDue(ms, () => writes++);
+    Assert(writes == 3600, "Extra Live clicks do not accelerate the built-in recorder");
+    timing.RecordIfDue(4000000, () => writes++);
+    timing.RecordIfDue(4000050, () => writes++);
+    Assert(writes == 3601, "No bursts after a long pause");
+    var jitter = new RecordingCadence();
+    writes = 0;
+    foreach (var t in new[] { 1000, 1999, 3005, 4012, 5000 }) jitter.RecordIfDue(t, () => writes++);
+    Assert(writes == 5, "Timer jitter does not lose samples");
+    Console.WriteLine("OK  Shared recording clock, rapid refresh, long pauses and timer jitter");
+}
+{
+    var failing = DeviceProbe.Create();
+    var good = DeviceProbe.Create();
+    ((DeviceProbe)failing).Fail = true;
+    NativeRecorder.Collect([failing, good], []);
+    ((DeviceProbe)failing).Fail = false;
+    NativeRecorder.Collect([failing, good], []);
+    Assert(((DeviceProbe)failing).Updates == 2 && ((DeviceProbe)good).Updates == 2,
+        "An unavailable device is retried and does not interrupt the next one");
+    Console.WriteLine("OK  Sensor collection survives a failing hardware update");
+}
+{
+    string file = Path.Combine(temp.Root, "budget.sqlite");
+    Assert(DatabaseLimit.Read(file) == 20, "Default recording limit");
+    DatabaseLimit.Save(file, 2);
+    using (var db = SensorStore.Open(file, false))
+    {
+        using var q = db.CreateCommand();
+        q.CommandText = "PRAGMA synchronous=OFF; CREATE TABLE samples(t INTEGER PRIMARY KEY, boot INTEGER, stamp TEXT,data TEXT); CREATE TABLE boots(which TEXT PRIMARY KEY,boot INTEGER); INSERT INTO boots VALUES('current',3),('previous',2);";
+        q.ExecuteNonQuery();
+        var budget = new RecordingBudget(db, file);
+        void Add(int t)
+        {
+            budget.Write(() =>
+            {
+                using var tx = db.BeginTransaction();
+                using var cmd = db.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "INSERT INTO samples VALUES($t,$boot,'',char(123)||char(125))";
+                cmd.Parameters.AddWithValue("$t", start + t * 1000L);
+                cmd.Parameters.AddWithValue("$boot", t < 1000 ? 1 : t < 2000 ? 2 : 3);
+                cmd.ExecuteNonQuery();
+                tx.Commit();
+            });
+        }
+        for (int i = 0; i < 6100; i++) Add(i);
+        using var source = new SensorStore(file);
+        var all = source.Poll(-1, 0, -1);
+        Assert(all.Frames.Length == 4100 && all.Before?.Length == 1000 && all.Older?.Single().Length == 1000,
+            "No timestamp, sample or startup count limit");
+        var previousBoot = new Samples(true); previousBoot.Replace(all.PriorBoot, all.Before!);
+        var latestBoot = new Samples(false); latestBoot.Replace(all.Boot, all.Frames);
+        var timeline = new RecordingTimeline(previousBoot, latestBoot);
+        timeline.Update(all.Older, all.Earliest);
+        Assert(timeline.First.Boot == 1 && timeline.Step(previousBoot, previousBoot.First, -1).Source.Boot == 1 &&
+            timeline.At(0, .05).Source.Boot == 1 && timeline.At(.49, .05).Source == previousBoot,
+            "Navigate earlier boots without connecting traces");
+        timeline.Update(null, all.Frames[50].Ms);
+        Assert(!timeline.Split && timeline.First == latestBoot && latestBoot.Count == 4050, "Eviction removes expired timeline slots");
+        // Use large records to reach the page budget quickly.
+        void Large(int t)
+        {
+            budget.Write(() =>
+            {
+                using var tx = db.BeginTransaction();
+                using var cmd = db.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "INSERT INTO samples VALUES($t,3,'',zeroblob(1100))";
+                cmd.Parameters.AddWithValue("$t", start + t * 1000L);
+                cmd.ExecuteNonQuery();
+                tx.Commit();
+            });
+        }
+        for (int i = 6100; i < 8400; i++) Large(i);
+        q.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)"; q.ExecuteNonQuery();
+        Assert(new FileInfo(file).Length is > 1900000 and <= 2000000, "Main file respects page budget");
+        DatabaseLimit.Save(file, 1);
+        for (int i = 8400; i < 9500; i++) Large(i);
+        q.CommandText = "SELECT MIN(t) FROM samples"; Assert((long)q.ExecuteScalar()! > start + 6100000, "Evict global oldest first");
+        q.CommandText = "SELECT MAX(t) FROM samples"; Assert((long)q.ExecuteScalar()! == start + 9499000, "Keep newest after eviction");
+        q.CommandText = "PRAGMA integrity_check"; Assert((string)q.ExecuteScalar()! == "ok", "Database integrity");
+    }
+    Assert(new FileInfo(file).Length <= 1000000 && DatabaseLimit.Read(file) == 1, "Live shrink persists after closing");
+    DatabaseLimit.Save(file, 3);
+    using (var larger = SensorStore.Open(file, false))
+    {
+        var budget = new RecordingBudget(larger, file);
+        using var check = larger.CreateCommand();
+        check.CommandText = "PRAGMA max_page_count";
+        budget.Write(() => Assert((long)check.ExecuteScalar()! == 3000000 / 4096,
+            "Increasing the limit persists after restart"));
+        DatabaseLimit.Save(file, 4);
+        budget.Write(() => Assert((long)check.ExecuteScalar()! == 4000000 / 4096,
+            "Increasing the limit works without restart"));
+    }
+    Console.WriteLine("OK  Database budget, rollover, live resize, oldest-first eviction and integrity");
+}
+PowerDialogChecks.Run(temp.Root);
 if (args.Contains("--native"))
 {
     Assert((legacy with { Database = alias }).Save(), "Restore an explicit built-in database path");
@@ -315,6 +522,24 @@ if (args.Contains("--native"))
         resumed.Frames[1].Ms > paused.Frames[0].Ms, "Resume catches up without skipping or duplicating samples");
     Console.WriteLine("OK  Isolated built-in recorder, pause and resume, available channels: " +
         string.Join(", ", Samples.Keys.Where((_, i) => double.IsFinite(resumed.Frames[^1].Values[i]))));
+}
+class DeviceProbe : System.Reflection.DispatchProxy
+{
+    internal int Updates;
+    internal bool Fail;
+    internal static IHardware Create() => Create<IHardware, DeviceProbe>();
+    protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
+    {
+        if (method?.Name == "Update")
+        {
+            Updates++;
+            if (Fail) throw new IOException("Device offline");
+        }
+        if (method?.Name == "get_SubHardware") return Array.Empty<IHardware>();
+        if (method?.Name == "get_Sensors") return Array.Empty<ISensor>();
+        if (method?.Name == "get_HardwareType") return HardwareType.Cpu;
+        return null;
+    }
 }
 sealed class PrivateStore : IDisposable
 {

@@ -6,6 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Avalonia.Headless" Version="11.3.23" />
+    <Compile Include="../../src/StabilityChecker.PowerService/PowerOverride.cs" Link="PowerOverride.cs" />
     <ProjectReference Include="../../src/StabilityChecker.Desktop/StabilityChecker.Desktop.csproj" />
   </ItemGroup>
 </Project>

@@ -130,6 +130,8 @@ sealed class App : Application
             }
             var window = new Dashboard(new SensorStore(database, readOnly: check || Program.Database != null), prefs, check);
             if (Program.StartComparison) window.CompareCpu();
+            if (Environment.GetCommandLineArgs() is [_, "--show-power-limits"])
+                Dispatcher.UIThread.Post(window.OpenLimits, DispatcherPriority.ApplicationIdle);
             // The desktop lifetime automatically shows MainWindow on startup.
             // A sign-in launch must not show or focus a window, even briefly.
             if (Program.StartTray)
@@ -188,8 +190,12 @@ sealed partial class Dashboard
             var st = current.Window(signal).Stats;
             log.Add($"{signal}: {st.Count} valid, {st.Min:F2} to {st.Max:F2}");
         }
-        if (candleMode.HasValue || preferredBody != CandleBody.Median || !selection.Channels.SequenceEqual(new[] { Signal.Heat }))
-            throw new Exception("Expected CPU temperature in Line mode and Median as the initial candle style");
+        if (candleMode.HasValue || preferredBody != CandleBody.Median || minutes != 5 ||
+            !selection.Channels.SequenceEqual(new[] { Signal.Power, Signal.Load, Signal.Heat }))
+            throw new Exception("Expected the five-minute CPU comparison in Line mode");
+        Render("first-run");
+        selected = Signal.Heat;
+        minutes = 60;
         Render("overview");
         candleMode = CandleBody.Median;
         Render("candles"); Render("candles-small", 960, 708);
@@ -221,10 +227,10 @@ sealed partial class Dashboard
             minutes = 5;
             data = current;
             Rebuild();
-            if (!Navigate(Key.Home, KeyModifiers.None) || data != previous || CursorSlot != previous.First)
+            if (!Navigate(Key.Home, KeyModifiers.None) || data != recordings.First || CursorSlot != recordings.First.First)
                 throw new Exception("Home did not reach the earlier session");
             Navigate(Key.Right, KeyModifiers.None);
-            if (CursorSlot != previous.First + 1) throw new Exception("Step");
+            if (recordings.First.Count > 1 && CursorSlot != recordings.First.First + 1) throw new Exception("Step");
             Navigate(Key.End, KeyModifiers.None);
             if (data != current || CursorSlot != current.Now || pinned.HasValue) throw new Exception("End");
             SelectTime(recordings.At(.51, .06));

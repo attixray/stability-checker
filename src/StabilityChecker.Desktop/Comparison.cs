@@ -201,18 +201,18 @@ sealed class ComparisonPlot : Control
         {
             var meta = Samples.Definitions[signal];
             var color = Tone(meta.Color);
-            var series = data.Window(signal).Series;
-            var stats = Samples.Summary(series.AsSpan(start, count));
+            var series = data.Series(signal, start, count);
+            var stats = Samples.Summary(series);
             if (stats.Count == 0) continue;
             double low = Math.Min(meta.Low, stats.Min), high = Math.Max(meta.High, stats.Max);
-            Point At(int i) => new(X(i), bottom - (series[start + i] - low) / (high - low) * (bottom - top));
-            bool Valid(int i) => double.IsFinite(series[start + i]);
+            Point At(int i) => new(X(i), bottom - (series[i] - low) / (high - low) * (bottom - top));
+            bool Valid(int i) => double.IsFinite(series[i]);
             var dots = new List<Point>();
             if (cursor >= 0 && cursor < count && Valid(cursor)) dots.Add(At(cursor));
             var line = new StreamGeometry(); var area = new StreamGeometry();
             using var stroke = line.Open();
             using var fill = area.Open();
-            foreach (var segment in Samples.LineSegments(series, start, count, chunk))
+            foreach (var segment in Samples.LineSegments(series, 0, count, chunk))
             {
                 var firstPoint = At(segment[0]);
                 if (segment.Count == 1)

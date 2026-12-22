@@ -11,4 +11,6 @@ The following libraries are distributed in unmodified form under the [Mozilla Pu
 - [DiskInfoToolkit 1.1.2](https://github.com/Blacktempel/DiskInfoToolkit/tree/25319eae5781e75bcf141e844ceab2afe94d40ea)
 - [RAMSPDToolkit-NDD 1.4.2](https://github.com/Blacktempel/RAMSPDToolkit/tree/3b47b960e0830fef344624ad5e389675d5f0a1ce)
 
+The Windows setup wizard uses the .NET Framework included with Windows. The optional service includes its own .NET runtime and Microsoft license and notice files. It embeds the unmodified IntelMSR.bin from [PawnIO.Modules 0.2.12](https://github.com/namazso/PawnIO.Modules/tree/0.2.12) by namazso, under LGPL 2.1 or later. See PawnIO.Modules.LICENSE in the service installation and the linked source for the module. The service checks its hash before loading.
+
 [PawnIO](https://pawnio.eu/) is a separate optional driver. Selecting **Install PawnIO** downloads [the official signed setup](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0) from its publisher and checks its SHA-256 digest before requesting Windows approval. See the [driver source](https://github.com/namazso/PawnIO) for details.

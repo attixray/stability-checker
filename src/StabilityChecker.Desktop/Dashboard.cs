@@ -36,13 +36,21 @@ sealed partial class Dashboard : Window
         store = source; data = current; renderOnly = render;
         recordings = new(previous, current);
         initialPrefs = prefs;
-        var initialChart = renderOnly ? new ChartPreferences() : prefs.Chart ?? new ChartPreferences();
+        if (!render && prefs.SavedLimits is { Valid: true } saved) savedTargets = saved;
+        var initialChart = renderOnly ? ChartPreferences.FirstRun : prefs.Chart ?? ChartPreferences.FirstRun;
         (candleMode, preferredBody, minutes) = initialChart.Restore(selection);
         Light = prefs.Light; Accent = prefs.Accent; closeToTray = prefs.CloseToTray; customFile = prefs.Database;
         Title = "Stability Checker"; Width = 1120; Height = 804; MinWidth = 960; MinHeight = 708;
         FontFamily = new FontFamily("Segoe UI");
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        SystemDecorations = SystemDecorations.None; CanResize = true;
+        ConfigureWindow(this);
+        CanResize = true;
+        // Windows shortcuts and snapping can change the state without the caption buttons.
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == WindowStateProperty && !disposed && WindowState != WindowState.Minimized)
+                Rebuild();
+        };
         // Handle the global shortcut before a focused button consumes Space.
         AddHandler(KeyDownEvent, (_, e) =>
         {
@@ -72,6 +80,12 @@ sealed partial class Dashboard : Window
         if (b.Reset) { current.Replace(b.Boot, b.Frames); pinned = null; }
         else current.Append(b.Frames);
         if (b.Before != null) previous.Replace(b.PriorBoot, b.Before);
+        recordings.Update(b.Older, b.Earliest);
+        if (data.Prior && !recordings.History.Contains(data))
+        {
+            data = recordings.First;
+            pinned = data.Count == 0 ? null : data.First;
+        }
         if (b.Reset && Program.OpenPrevious && previous.Count > 0)
         {
             Program.OpenPrevious = false;
@@ -84,6 +98,8 @@ sealed partial class Dashboard : Window
         fetching = true;
         string oldStatus = Status;
         bool first = current.Count == 0;
+        var oldSession = data;
+        int oldSessionCount = recordings.History.Count();
         var active = store;
         try
         {
@@ -105,22 +121,26 @@ sealed partial class Dashboard : Window
         if (disposed) return;
         if (notice != "" && DateTime.UtcNow >= noticeUntil) notice = "";
         if (pinned.HasValue && pinned.Value < data.First) pinned = data.Count == 0 ? null : data.First;
-        if (oldStatus != Status || (first && current.Count > 0)) Rebuild();
+        if (oldStatus != Status || oldSession != data || oldSessionCount != recordings.History.Count() ||
+            (first && current.Count > 0)) Rebuild();
         else foreach (var update in updates) update();
         SetTray();
     }
-    void Remember()
+    bool Remember()
     {
-        if (renderOnly) return;
+        if (renderOnly) return false;
         var prefs = initialPrefs with
         {
             Light = Light, Accent = Accent, CloseToTray = closeToTray, Database = customFile,
+            SavedLimits = savedTargets,
             Chart = ChartPreferences.Capture(selection, candleMode.HasValue, preferredBody, minutes)
         };
         if (!prefs.Save())
         {
             notice = "Could not save preferences"; noticeUntil = DateTime.UtcNow.AddSeconds(5);
+            return false;
         }
+        return true;
     }
     void Update(Action fn) { updates.Add(fn); fn(); }
     TextBlock Changing(Func<string> fn, double size = 13, string? color = null, int weight = 400)
@@ -140,17 +160,17 @@ sealed partial class Dashboard : Window
     {
         updates.Clear();
         RequestedThemeVariant = Light ? ThemeVariant.Light : ThemeVariant.Dark;
-        Background = B(Bg);
         var root = new Grid();
         Control body = data.Prior && data.Count == 0 ? NoPrevious() : page switch { View.Extremes => Extremes(), View.Events => History(), _ => Overview() };
         root.Children.Add(Row("44,57,*,40", TitleBar(), Toolbar(), body, Footer()));
         if (panel != "") root.Children.Add(Overlay());
-        AddResizeHandles(root);
-        Content = Box(root, Bg, 0, Line);
+        if (powerDialog != null) root.Children.Add(Box(fill: "#8106090E"));
+        else AddResizeHandles(root);
+        Content = WindowFrame(root, Bg, square: WindowState is WindowState.Maximized or WindowState.FullScreen);
     }
     void AddResizeHandles(Grid g)
     {
-        if (WindowState == WindowState.Maximized) return;
+        if (WindowState is WindowState.Maximized or WindowState.FullScreen) return;
         foreach (var (edge, cur, hor, ver) in new[]{
             (WindowEdge.West,StandardCursorType.SizeWestEast,HorizontalAlignment.Left,VerticalAlignment.Stretch),
             (WindowEdge.East,StandardCursorType.SizeWestEast,HorizontalAlignment.Right,VerticalAlignment.Stretch),
@@ -173,7 +193,6 @@ sealed partial class Dashboard : Window
     void MaximizeOrRestore()
     {
         WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-        Rebuild();
     }
     Control TitleBar()
     {
@@ -207,7 +226,7 @@ sealed partial class Dashboard : Window
         var tabs = H(18, Tab("Overview", "home", page == View.Overview, () => Open(View.Overview)),
             Tab("Min & Max", "peak", page == View.Extremes, () => Open(View.Extremes)),
             Tab("Event log", "history", page == View.Events, () => Open(View.Events)));
-        var session = Tap(Box(H(10, UI.Icon(data.Prior ? "history" : "time", 16), Text(data.Prior ? "Before restart" : "Current session", 13, Fg, 500), UI.Icon("down", 14)), Card, 6, Line, new(12, 0)), () => Toggle("sessions"), "Choose a recording session");
+        var session = Tap(Box(H(10, UI.Icon(data.Prior ? "history" : "time", 16), Text(data == previous ? "Before restart" : data.Prior ? $"Boot {data.Boot}" : "Current session", 13, Fg, 500), UI.Icon("down", 14)), Card, 6, Line, new(12, 0)), () => Toggle("sessions"), "Choose a recording session");
         session.Height = 34;
         var tools = H(9, session);
         if (!data.Prior) tools.Children.Add(UI.Button(paused ? "play" : "pause", paused ? "Resume" : "Pause view", Pause, false, "Freeze the view without interrupting collection (Ctrl+Space)"));
@@ -413,7 +432,7 @@ sealed partial class Dashboard : Window
     Control NoPrevious()
     {
         var view = Box(V(15, UI.Icon("history", 32, Sub), Text("No previous session yet", 20, Fg, 600).Middle(),
-            Text("The last recorded hour will appear here after your next restart.", 14, Sub).Middle(),
+            Text("Retained readings will appear here after your next restart.", 14, Sub).Middle(),
             UI.Button("back", "Current session", () => { data = current; panel = ""; Rebuild(); }, true).Middle()).Middle(), Card, 9, Line);
         view.Margin = new(18, 6, 18, 0); return view;
     }

@@ -19,7 +19,11 @@ sealed partial class Dashboard
         NativeMenuItem Item(string title, Action act)
         {
             var it = new NativeMenuItem(title);
-            it.Click += (_, _) => Dispatcher.UIThread.Post(act);
+            it.Click += (_, _) => Dispatcher.UIThread.Post(() =>
+            {
+                if (powerDialog != null) powerDialog.Activate();
+                else act();
+            });
             menu.Add(it); return it;
         }
         Item("Open Stability Checker", ShowMain);
@@ -31,6 +35,12 @@ sealed partial class Dashboard
         tray.Clicked += (_, _) => Dispatcher.UIThread.Post(ShowMain);
         Closing += (_, e) =>
         {
+            if (powerDialog != null && e.CloseReason == WindowCloseReason.WindowClosing)
+            {
+                e.Cancel = true;
+                powerDialog.Activate();
+                return;
+            }
             if (closeToTray && e.CloseReason == WindowCloseReason.WindowClosing)
             {
                 e.Cancel = true; HideToTray();
@@ -40,6 +50,7 @@ sealed partial class Dashboard
     }
     void ShowMain()
     {
+        if (powerDialog != null) { powerDialog.Activate(); return; }
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate(); panel = ""; Rebuild();
@@ -79,18 +90,18 @@ sealed partial class Dashboard
         else if (panel == "sessions")
         {
             var list = V(3);
-            foreach (var session in new[] { current, previous })
+            foreach (var session in recordings.History.Any() ? recordings.Sessions.Reverse() : new[] { current, previous })
             {
                 bool was = session.Prior;
                 var icon = UI.Icon(was ? "history" : "time", 17, Sub);
-                var txt = V(2, Text(was ? "Before restart" : "Current session", 13, Fg, 600), Text(session.Count == 0 ? (was ? "No previous recording yet" : "Waiting for data") : session.DateLabel + " · " + session.Time(session.Now), 11.5, Sub));
+                var txt = V(2, Text(session == previous ? "Before restart" : was ? $"Boot {session.Boot}" : "Current session", 13, Fg, 600), Text(session.Count == 0 ? (was ? "No previous recording yet" : "Waiting for data") : session.DateLabel + " · " + session.Time(session.Now), 11.5, Sub));
                 var item = Col("28,*,22", icon, txt, session == data ? UI.Icon("check", 17, Ink) : new Border());
                 list.Children.Add(Tap(Box(item, session == data ? Hover : null, 6, pad: new(10, 9)), () =>
                 {
                     data = session; page = View.Overview; pinned = null; panel = ""; Rebuild();
                 }));
             }
-            var drop = Box(list, Card, 9, Line, new(5)); drop.Width = 284;
+            var drop = Box(new ScrollViewer { Content = list, MaxHeight = 440 }, Card, 9, Line, new(5)); drop.Width = 284;
             drop.HorizontalAlignment = HorizontalAlignment.Right; drop.VerticalAlignment = VerticalAlignment.Top;
             drop.Margin = new(0, 93, data.Prior ? 138 : 239, 0);
             scrim.Children.Add(drop);
@@ -158,7 +169,7 @@ sealed partial class Dashboard
             }
             var prev = store; store = next; prev.Dispose();
             customFile = path; Remember();
-            current.Replace(-1, []); previous.Replace(-1, []);
+            current.Replace(-1, []); previous.Replace(-1, []); recordings.Update([], 0);
             data = current; pinned = null; paused = false; problem = ""; info = "Data source connected.";
             Refresh();
         }
@@ -219,10 +230,71 @@ sealed partial class Dashboard
         }
     }
 
+    Control StorageOption()
+    {
+        // Only the built-in writer and our discovered background recorder
+        // understand the limit file. Never modify a user-selected third-party DB.
+        var database = store.Database;
+        bool managed = !store.External || (!renderOnly && string.Equals(database, Prefs.Discover(), StringComparison.OrdinalIgnoreCase));
+        if (!managed)
+            return Col("*,Auto", Text("Database size limit", 14, Fg, 600), Text("Managed by the external recorder", 12, Sub)).Pad(20, 10);
+        int limit = DatabaseLimit.Read(database);
+        var size = new NumericUpDown
+        {
+            Minimum = 1, Maximum = DatabaseLimit.MaximumMb, Value = limit, Increment = 1, FormatString = "0",
+            Width = 116, Height = 34, HorizontalAlignment = HorizontalAlignment.Left
+        };
+        int? confirmed = null;
+        var hint = Text("Oldest readings are removed when the file fills up.", 12, Sub);
+        var button = Box();
+        void Reset()
+        {
+            confirmed = null;
+            button.Child = UI.Button("check", "Apply", ApplyLimit);
+            hint.Text = "Oldest readings are removed when the file fills up.";
+            hint.Foreground = B(Sub);
+        }
+        void ApplyLimit()
+        {
+            if (renderOnly || store.Database != database) return;
+            if (!int.TryParse(size.Text, out int mb) || mb is < 1 or > DatabaseLimit.MaximumMb)
+            {
+                hint.Text = $"Enter a whole number from 1 to {DatabaseLimit.MaximumMb} MB.";
+                hint.Foreground = B(Hot);
+                return;
+            }
+            if (mb < limit && confirmed != mb)
+            {
+                confirmed = mb;
+                hint.Text = "Reducing the limit may delete older readings.";
+                hint.Foreground = B(Ink);
+                button.Child = UI.Button("check", "Confirm", ApplyLimit, true);
+                return;
+            }
+            try
+            {
+                DatabaseLimit.Save(database, mb);
+                limit = mb;
+                Reset();
+                info = $"Saved a {mb} MB database limit. Temporary files are separate.";
+                Rebuild();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                hint.Text = "Could not save the size limit.";
+                hint.Foreground = B(Hot);
+            }
+        }
+        Reset();
+        size.PropertyChanged += (_, e) => { if (e.Property == NumericUpDown.TextProperty && confirmed != null) Reset(); };
+        return Col("*,Auto", V(2, Text("Database size limit", 14, Fg, 600), hint),
+            H(8, size, Text("MB", 13, Fg), button)).Pad(20, 9);
+    }
+
     Border Settings()
     {
         Control option(string name, string help, Control editor) =>
-            Col("*,Auto", V(2, Text(name, 14, Fg, 600), Text(help, 12, Sub)), editor).Pad(20, 10);
+            Col("*,Auto", V(2, Text(name, 14, Fg, 600), Text(help, 12, Sub)), editor).Pad(20, 8);
         var header = Col("*,Auto,Auto", H(10, UI.Icon("gear", 19, Ink), Text("Settings", 18, Fg, 600)), Text("Version " + Program.Version, 12, Sub).Pad(14), TinyClose()).Pad(20, 13);
         var themes = Segments(["Dark", "Light"], Light ? 1 : 0, i => { Light = i == 1; Remember(); Rebuild(); });
         var colors = H(8);
@@ -251,12 +323,15 @@ sealed partial class Dashboard
             Rule().Pad(20), option("Data source · " + store.SourceName,
                 store.External ? "Read-only connection to the recorder database." : "Local recording runs while this app is open.", source),
             Text(store.Database, 11.5, Sub).Tip(store.Database).Pad(20, 1),
-            Rule().Pad(20, 4), option(driver == null ? "PawnIO driver" : "PawnIO " + driver,
+            Rule().Pad(20, 4), StorageOption(),
+            Rule().Pad(20), option(driver == null ? "PawnIO driver" : "PawnIO " + driver,
                 driver == null ? "Downloads the signed installer from GitHub." :
                 store.External ? "The background recorder owns sensor permissions." : "Read CPU and board sensors for this session.", driverAction),
+            Rule().Pad(20), option("CPU power limits", "Adjust PL1 and PL2 using the local power service.",
+                powerButton = UI.Button("bolt", "Power limits", OpenLimits)),
             Rule().Pad(20), option("Updates", "Checks GitHub only when you request it.",
                 UI.Button("history", checking ? (pending == null ? "Checking…" : "Downloading…") : pending == null ? "Check for updates" : "Apply & restart", async () => await CheckUpdates())),
             Rule(), Col("*,Auto", Text(info == "" ? "All readings and preferences stay on this PC." : info, 12, Sub), UI.Button("check", "Done", () => { info = ""; Toggle("settings"); }, true)).Pad(20, 12));
-        var dialog = Box(content, Card, 12, Line); dialog.Width = 610; return dialog;
+        var dialog = WindowFrame(content, Card); dialog.Width = 610; return dialog;
     }
 }

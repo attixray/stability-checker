@@ -1,28 +1,57 @@
 namespace StabilityChecker.Desktop;
 
-// Keep both recordings independent. Only the navigation crosses the boot boundary.
+// The track groups earlier boots on the left. Each boot has its own data,
+// so no chart or candle connects readings across a restart.
 sealed class RecordingTimeline(Samples previous, Samples current)
 {
-    internal bool Split => previous.Count > 0 && current.Count > 0;
-    internal Samples First => previous.Count > 0 ? previous : current;
-    internal Samples Last => current.Count > 0 ? current : previous;
+    readonly List<Samples> older = [];
+    internal IEnumerable<Samples> History => older.Append(previous).Where(s => s.Count > 0);
+    internal IEnumerable<Samples> Sessions => History.Append(current);
+    internal bool Split => History.Any() && current.Count > 0;
+    internal Samples First => History.FirstOrDefault() ?? current;
+    internal Samples Last => current.Count > 0 ? current : History.LastOrDefault() ?? current;
+
+    internal void Update(Reading[][]? archive, long earliest)
+    {
+        if (archive != null)
+        {
+            older.Clear();
+            foreach (var rows in archive)
+            {
+                var session = new Samples(true);
+                session.Replace(rows[0].BootId, rows);
+                older.Add(session);
+            }
+        }
+        foreach (var session in Sessions) session.TrimBefore(earliest);
+        older.RemoveAll(s => s.Count == 0);
+    }
+
+    static (Samples Source, int Slot) AtIndex(Samples[] sessions, int index)
+    {
+        foreach (var item in sessions)
+        {
+            if (index < item.Count) return (item, item.First + Math.Max(0, index));
+            index -= item.Count;
+        }
+        return (sessions[^1], sessions[^1].Now);
+    }
 
     internal (Samples Source, int Slot) At(double fraction, double gap)
     {
-        if (!Split) return (First, First.SlotAt(fraction));
-        double span = (1 - gap) / 2;
-        return fraction <= .5
-            ? (previous, previous.SlotAt(fraction / span))
-            : (current, current.SlotAt((fraction - 1 + span) / span));
+        var history = History.ToArray();
+        if (history.Length == 0) return (current, current.SlotAt(fraction));
+        double span = Split ? (1 - gap) / 2 : 1;
+        if (Split && fraction > .5) return (current, current.SlotAt((fraction - 1 + span) / span));
+        return AtIndex(history, (int)Math.Round(Math.Clamp(fraction / span, 0, 1) * (history.Sum(s => s.Count) - 1)));
     }
 
     internal (Samples Source, int Slot) Step(Samples source, int slot, int delta)
     {
-        int index = (source.Prior ? 0 : previous.Count) + slot - source.First + delta;
-        index = Math.Clamp(index, 0, Math.Max(0, previous.Count + current.Count - 1));
-        return index < previous.Count
-            ? (previous, previous.First + index)
-            : (current, current.First + index - previous.Count);
+        var sessions = Sessions.Where(s => s.Count > 0).ToArray();
+        if (sessions.Length == 0) return (current, current.Now);
+        int index = sessions.TakeWhile(s => s != source).Sum(s => s.Count) + slot - source.First + delta;
+        return AtIndex(sessions, index);
     }
 }
 
@@ -106,7 +135,7 @@ sealed class TimeTrack : Control
         this.position = position;
         Cursor = new Cursor(StandardCursorType.Hand);
         Focusable = true;
-        this.Tip("Drag across both sessions. The break skips unrecorded time. Home goes to the first reading.");
+        this.Tip("Drag across all retained sessions. The break skips unrecorded time. Home goes to the first reading.");
         PointerPressed += (_, e) =>
         {
             if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed ||
@@ -157,15 +186,18 @@ sealed class TimeTrack : Control
         if (width <= Break) return;
         dc.FillRectangle(Brushes.Transparent, new Rect(Bounds.Size));
         var (source, slot) = position();
-        void Segment(Samples session, double left, double span)
+        void Segment(Samples[] sessions, double left, double span)
         {
-            bool active = session == source;
-            double fraction = session.Count < 2 ? 1 : (slot - session.First) / (double)(session.Count - 1);
+            var session = sessions[0];
+            bool active = sessions.Contains(source);
+            int total = sessions.Sum(s => s.Count);
+            int offset = sessions.TakeWhile(s => s != source).Sum(s => s.Count);
+            double fraction = total < 2 ? 1 : (offset + slot - source.First) / (double)(total - 1);
             double x = left + span * Math.Clamp(fraction, 0, 1);
-            var title = Label(session.Prior ? "Before restart" : "Current session",
+            var title = Label(sessions.Length > 1 ? $"Earlier boots ({sessions.Length})" : session.Prior ? "Before restart" : "Current session",
                 active ? Ink : Sub, 12, FontWeight.SemiBold);
             var range = Label(session.Count == 0 ? "Waiting for data" :
-                $"{session.Time(session.First)} – {session.Time(session.Now)}", Sub, 11.5);
+                $"{session.Time(session.First)} – {sessions[^1].Time(sessions[^1].Now)}", Sub, 11.5);
             dc.DrawText(title, new(left, y - 25));
             dc.DrawText(range, new(left + span - range.Width, y - 25));
             dc.DrawRectangle(B(active ? Line : Tint(Quiet, 130)), null, new Rect(left, y - 2, span, 4), 2, 2);
@@ -173,14 +205,22 @@ sealed class TimeTrack : Control
                 dc.DrawRectangle(B(Tint(Accent, 175)), null, new Rect(left, y - 2, x - left, 4), 2, 2);
             for (int i = 0; i <= 6; i++)
                 dc.DrawEllipse(B(Quiet), null, new Point(left + span * i / 6, y), 1.5, 1.5);
+            int boundary = 0;
+            foreach (var boot in sessions.SkipLast(1))
+            {
+                boundary += boot.Count;
+                double mark = left + span * boundary / total;
+                dc.DrawLine(new Pen(B(Fg)), new(mark, y - 4), new(mark, y + 4));
+            }
             if (!active || session.Count == 0) return;
             dc.DrawEllipse(B(Tint(Accent, 50)), null, new Point(x, y), 10, 10);
             dc.DrawEllipse(B(Ink), new Pen(B(Card), 1.5), new Point(x, y), 6.5, 6.5);
         }
-        if (!recordings.Split) { Segment(recordings.First, Inset, width); return; }
+        var saved = recordings.History.ToArray();
+        if (!recordings.Split) { Segment(saved.Length > 0 ? saved : [recordings.First], Inset, width); return; }
         double half = (width - Break) / 2;
-        Segment(recordings.First, Inset, half);
-        Segment(recordings.Last, Inset + half + Break, half);
+        Segment(saved, Inset, half);
+        Segment([recordings.Last], Inset + half + Break, half);
         var pen = new Pen(B(Sub), 1.5);
         double mid = Inset + width / 2;
         foreach (var offset in new[] {-2, 2})

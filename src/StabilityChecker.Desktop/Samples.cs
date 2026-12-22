@@ -10,12 +10,10 @@ record Metric(string Name, string Unit, string Icon, string Color, double Low, d
 }
 record Incident(int Second, string Title, string Detail, string Icon, string Color, Signal Channel);
 record Stat(double Min, double Mean, double Max, int Count, int MinAge, int MaxAge);
-sealed record Reading(long Ms, DateTimeOffset Stamp, double[] Values, bool Placeholder = false);
+sealed record Reading(long Ms, DateTimeOffset Stamp, double[] Values, bool Placeholder = false, long BootId = -1);
 sealed class Samples(bool prior)
 {
     public readonly bool Prior = prior;
-    public const int Span = 3600;
-    internal const long HourMs = Span * 1000L;
     public static readonly Dictionary<Signal, Metric> Definitions = new()
     {
         [Signal.Heat] = new("CPU temperature", "°C", "cpu", "#FF983F", 20, 110),
@@ -44,9 +42,9 @@ sealed class Samples(bool prior)
         "Rail_12V_est_V","Rail_5V_est_V","Rail_3V3_est_V","MB_ITE_IT8689E_Fan_5_RPM",
         "MB_ITE_IT8689E_Temperature_3_C","GPU_fan_RPM","CPU_load_pct"];
     static readonly double[] MissingValues = Enumerable.Repeat(double.NaN, Keys.Length).ToArray();
-    readonly List<Reading> rows = new(Span);
+    readonly List<Reading> rows = [];
     readonly Dictionary<Signal, (double[] Series, Stat Stats)> cache = [];
-    public int Now { get; private set; } = Span;
+    public int Now { get; private set; }
     public int First => Now - rows.Count + 1;
     public int Count => rows.Count;
     public long Boot { get; private set; } = -1;
@@ -59,7 +57,6 @@ sealed class Samples(bool prior)
     public double Get(Signal s, int slot) => slot < First || slot > Now ? double.NaN : rows[slot - First].Values[(int)s];
     public int Length(int minutes)
     {
-        if (minutes == 60) return Count;
         long cutoff = LastMs - minutes * 60000L;
         int a = 0, b = Count;
         while (a < b) { int mid = (a + b) / 2; if (rows[mid].Ms <= cutoff) a = mid + 1; else b = mid; }
@@ -72,7 +69,7 @@ sealed class Samples(bool prior)
     public (int Start, int Count, int End) Viewport(int minutes, int? cursor)
     {
         int n = Length(minutes);
-        if (cursor == null || n == Count || Count < 2) return (Span - n, n, Now);
+        if (cursor == null || n == Count || Count < 2) return (Count - n, n, Now);
         int middle = Math.Clamp(cursor.Value, First, Now) - First;
         long width = minutes * 60000L;
         long left = Math.Clamp(rows[middle].Ms - width / 2, rows[0].Ms, LastMs - width + 1);
@@ -87,56 +84,63 @@ sealed class Samples(bool prior)
             return a;
         }
         int first = LowerBound(left), end = LowerBound(left + width);
-        return (Span - Count + first, end - first, First + end - 1);
+        return (first, end - first, First + end - 1);
     }
 
     public Stat ChartStats(Signal signal, int minutes, int? cursor)
     {
         var (start, count, end) = Viewport(minutes, cursor);
-        var stats = Summary(Window(signal).Series.AsSpan(start, count));
+        var stats = Summary(Series(signal, start, count));
         int offset = Now - end;
         return stats.Count == 0 ? stats : stats with { MinAge = stats.MinAge + offset, MaxAge = stats.MaxAge + offset };
     }
     public void Replace(long boot, IEnumerable<Reading> input)
     {
-        Boot = boot; rows.Clear(); cache.Clear(); Now = Span; Append(input);
+        Boot = boot; rows.Clear(); cache.Clear(); Now = 0; Append(input);
     }
     public void Append(IEnumerable<Reading> input)
     {
-        // Store batches are chronological. A leading row before the window
-        // anchors the missing seconds, but does not belong in stats or exports.
-        long cutoff = input is IReadOnlyList<Reading> { Count: > 0 } batch ? batch[^1].Ms - HourMs : 0;
         foreach (var frame in input)
         {
             if (frame.Ms <= LastMs) continue;
-            if (Count > 0)
+            if (Count > 0 && frame.Ms - LastMs >= 1600)
             {
-                long gap = frame.Ms - LastMs;
-                if (gap >= HourMs) { rows.Clear(); Now += Span; }
-                else if (gap >= 1600)
+                var last = rows[^1];
+                // Mark long gaps at both ends without allocating hours of empty slots.
+                int missing = (int)Math.Min(int.MaxValue, Math.Round((frame.Ms - last.Ms) / 1000d) - 1);
+                void Mark(int offset)
                 {
-                    var last = rows[^1];
-                    int seconds = (int)Math.Round(gap / 1000d);
-                    int first = last.Ms > cutoff ? 1 : (int)((cutoff - last.Ms) / 1000L + 1);
-                    for (int i = first; i < seconds; i++)
-                    {
-                        rows.Add(new(last.Ms + 1000L * i, last.Stamp.AddSeconds(i), MissingValues, true));
-                        Now++;
-                    }
+                    rows.Add(new(last.Ms + 1000L * offset, last.Stamp.AddSeconds(offset), MissingValues, true));
+                    Now++;
                 }
+                if (missing > 60) { Mark(1); Mark(missing); }
+                else for (int i = 1; i <= missing; i++) Mark(i);
             }
             rows.Add(frame); Now++; cache.Clear();
         }
-        int expired = Math.Max(0, Count - Span);
-        while (expired < Count && rows[expired].Ms <= LastMs - HourMs) expired++;
-        if (expired > 0) rows.RemoveRange(0, expired);
     }
+
+    internal void TrimBefore(long earliest)
+    {
+        if (Count == 0 || (earliest > 0 && rows[0].Ms >= earliest)) return;
+        int n = rows.FindIndex(r => earliest > 0 && !r.Placeholder && r.Ms >= earliest);
+        rows.RemoveRange(0, n < 0 ? Count : n);
+        cache.Clear();
+    }
+
+    // Only materialize the requested plot window, even with hours of data.
+    internal double[] Series(Signal s, int start, int count)
+    {
+        var series = new double[count];
+        for (int i = 0; i < count; i++) series[i] = rows[start + i].Values[(int)s];
+        return series;
+    }
+
     public (double[] Series, Stat Stats) Window(Signal s)
     {
         if (cache.TryGetValue(s, out var w)) return w;
-        var a = new double[Span];
-        Array.Fill(a, double.NaN, 0, Span - Count);
-        for (int i = 0; i < Count; i++) a[Span - Count + i] = rows[i].Values[(int)s];
+        int length = Length(60);
+        var a = Series(s, Count - length, length);
         return cache[s] = (a, Summary(a));
     }
     // Return viewport-relative indices. Keep each continuous run separate, with
@@ -187,13 +191,13 @@ sealed class Samples(bool prior)
     public Stat StatsFor(Signal signal, int minutes)
     {
         var (values, hour) = Window(signal);
-        return minutes == 60 ? hour : Summary(values.AsSpan(Span - Length(minutes)));
+        return minutes == 60 ? hour : Summary(values.AsSpan(values.Length - Length(minutes)));
     }
     public string MinTime(Stat stats) => stats.Count == 0 ? "—" : Time(Now - stats.MinAge);
     public string MaxTime(Stat stats) => stats.Count == 0 ? "—" : Time(Now - stats.MaxAge);
 
 
-    public string CsvName => Prior ? "previous" : "current";
+    public string CsvName => Prior ? $"boot-{Boot}" : "current";
     string ExactStamp(int age) => age < 0 || age >= Count ? "" : rows[Count - 1 - age].Stamp.ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture);
     static string CsvValue(double v) => double.IsFinite(v) ? v.ToString("R", CultureInfo.InvariantCulture) : "";
     public string ExportExtremes(int minutes)
@@ -235,7 +239,8 @@ sealed class Samples(bool prior)
             if (gap && gapStart < 0) gapStart = i;
             if (!gap && gapStart >= 0)
             {
-                int n = i - gapStart;
+                long n = i - gapStart;
+                if (n > 1) n = Math.Max(n, (long)Math.Round((Millisecond(i - 1) - Millisecond(gapStart)) / 1000d) + 1);
                 if (n >= 2) events.Add(new(gapStart, "Temperature gap", $"{n:N0} missing samples", "warning", "#FBB657", Signal.Heat));
                 gapStart = -1;
             }

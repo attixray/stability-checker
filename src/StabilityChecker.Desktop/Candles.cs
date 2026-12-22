@@ -74,6 +74,7 @@ static class CandleDrawing
         var contrast = new Pen(B(Tint(Card, 205)), 3.2);
         double spacing = Math.Abs(x(1) - x(0));
         Candle? highlighted = null;
+        Point? low = null, high = null;
         foreach (var bar in Candle.Collect(data, signal, first, last, seconds))
         {
             double left = x(bar.First - first), right = x(bar.Last - first);
@@ -95,16 +96,24 @@ static class CandleDrawing
                 if (bottom - top >= 3) dc.DrawLine(contrast, a, b);
                 dc.DrawLine(mark, a, b);
             }
-            if (minSlot >= bar.First && minSlot <= bar.Last)
-                dc.DrawEllipse(B(MinColor), new Pen(B(Card), 1.3), new Point(center, y(bar.Low)), 3.6, 3.6);
-            if (maxSlot >= bar.First && maxSlot <= bar.Last)
-                dc.DrawEllipse(B(MaxColor), new Pen(B(Card), 1.3), new Point(center, y(bar.High)), 3.6, 3.6);
+            if (minSlot >= bar.First && minSlot <= bar.Last) low = new Point(center, y(bar.Low));
+            if (maxSlot >= bar.First && maxSlot <= bar.Last) high = new Point(center, y(bar.High));
             if (cursor >= bar.First && cursor <= bar.Last)
             {
                 highlighted = bar;
                 dc.DrawEllipse(B(color), new Pen(B(Card), 1.2), new Point(center, middle), 3.6, 3.6);
             }
         }
+        // Draw extrema over the hover marker, separating coincident values
+        // horizontally so both colors remain visible on a constant voltage.
+        if (low is { } aMin && high is { } aMax &&
+            Math.Abs(aMin.X - aMax.X) < 9 && Math.Abs(aMin.Y - aMax.Y) < 9)
+        {
+            if (aMin.X > (x(0) + x(last - first)) / 2) low = new Point(aMax.X - 9, aMin.Y);
+            else high = new Point(aMin.X + 9, aMax.Y);
+        }
+        if (low.HasValue) dc.DrawEllipse(B(MinColor), new Pen(B(Card), 1.3), low.Value, 3.6, 3.6);
+        if (high.HasValue) dc.DrawEllipse(B(MaxColor), new Pen(B(Card), 1.3), high.Value, 3.6, 3.6);
         return highlighted;
     }
 
