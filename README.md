@@ -4,9 +4,9 @@ Stability Checker records Windows hardware readings in a size-limited database s
 
 **[Download the Windows x64 installer](https://github.com/attixray/stability-checker/releases/latest/download/StabilityChecker-win-Setup.exe)** · [Release notes](https://github.com/attixray/stability-checker/releases/latest) · [MIT license](LICENSE)
 
-![Stability Checker showing an hour of CPU temperature, power and fan activity, with recent events and voltage readings](docs/images/overview.png)
+![Default five-minute view with CPU temperature, usage and power overlaid above the recording timeline and voltage readings](docs/images/overview.png)
 
-*All screenshots use simulated readings.*
+*Screenshots show Stability Checker 1.0.20 with simulated readings.*
 
 ## First recording
 
@@ -17,13 +17,23 @@ Stability Checker records Windows hardware readings in a size-limited database s
 
 ## CPU power limits
 
-On the Intel Core i7-14700K with PawnIO and the [optional Windows service](#optional-windows-service) installed, open **Settings → Power limits**. The modal dialog reads the active limits immediately and every three seconds until closed. The fields and the option to enable startup become available after a valid, unlocked reading. The live reading can change while you edit without replacing your draft. The startup row shows which limits the service will use, even when they differ from the live limits. PL1 limits average CPU package power over sustained work. PL2 responds to short power spikes. For example, 180 W / 220 W allows an extra 40 W for bursts, while 180 W / 180 W provides no extra burst allowance. Brief overshoots can still occur. For example, a PL1 time constant (Tau) of 56 seconds controls how quickly the average responds, while a PL2 register window of 2.44 milliseconds relates to short spikes. Neither sets a fixed duration for turbo. The dialog displays the time windows from the CPU register. These limits apply to CPU package power only. See [Intel's package power control definitions](https://cdrdv2-public.intel.com/743844/743844-015.pdf#page=77). Enter 125–253 W for each, with PL1 at or below PL2. Press **OK** to apply and save edited limits and return to Settings. **Cancel**, **Esc** and **×** discard unconfirmed edits. The service checks the package lock and verifies writes twice. It leaves the time windows and BIOS settings unchanged. **Remove override** queues a reset. Choose **Undo** to cancel it. Confirming with **OK** turns off the startup profile and restores the PL1 and PL2 values that were active before Stability Checker first changed them during this Windows boot. The protected rollback record expires on reboot. If no record exists or a different controller has changed the pair, the service leaves the live values alone.
+On the Intel Core i7-14700K with PawnIO and the [optional Windows service](#optional-windows-service) installed, open **Settings → Power limits**. The modal dialog reads the active limits immediately and every three seconds until closed. The fields and the option to enable startup become available after a valid, unlocked reading. The live reading can change while you edit without replacing your draft. The startup row shows which limits the service will use, even when they differ from the live limits.
+
+![CPU power limits dialog showing live readings, 180 W and 220 W targets, and the startup profile enabled](docs/images/power-limits.png)
+
+PL1 limits average CPU package power over sustained work. PL2 responds to short power spikes. For example, 180 W / 220 W allows an extra 40 W for bursts, while 180 W / 180 W provides no extra burst allowance. Brief overshoots can still occur. For example, a PL1 time constant (Tau) of 56 seconds controls how quickly the average responds, while a PL2 register window of 2.44 milliseconds relates to short spikes. Neither sets a fixed duration for turbo. The dialog displays the time windows from the CPU register. These limits apply to CPU package power only. See [Intel's package power control definitions](https://cdrdv2-public.intel.com/743844/743844-015.pdf#page=77).
+
+Enter 125–253 W for each, with PL1 at or below PL2. Press **OK** to apply and save edited limits and return to Settings. **Cancel**, **Esc** and **×** discard unconfirmed edits. The service checks the package lock and verifies writes twice. It leaves the time windows and BIOS settings unchanged.
+
+**Remove override** queues a reset. Choose **Undo** to cancel it. Confirming with **OK** turns off the startup profile and restores the PL1 and PL2 values that were active before Stability Checker first changed them during this Windows boot. The protected rollback record expires on reboot. If no record exists or a different controller has changed the pair, the service leaves the live values alone.
 
 Turn on **Apply saved targets at Windows startup** and press **OK** to use the displayed limits at startup. When enabled, confirming new limits updates that profile. Changing just the startup switch and confirming it leaves the active limits alone. The service applies its profile once when it starts, including before Windows sign-in. Switching it off prevents future startup writes. Restart Windows to let firmware initialize the limits again, or confirm **Remove override** to undo the change immediately. Firmware and other power controls can override the MSR values.
 
 ### Optional Windows service
 
 Run the Windows x64 setup and select **Install CPU power service (optional)** to add **Stability Checker Power** (`StabilityCheckerPower`). This option is off by default and requires an Intel Core i7-14700K. The desktop and the service each include a .NET runtime. No SDK, PowerShell scripts or separate runtime installation are needed.
+
+![Windows setup with the optional CPU power service unchecked and a notice about installing PawnIO](docs/images/setup.png)
 
 1. If PawnIO is missing, setup offers to download its official installer from GitHub. It checks the SHA-256 digest before launching it. Finish the driver installation and approve the Windows prompt. If the driver needs a reboot, run setup again after restarting Windows.
 2. Approve the service prompt with the same Windows administrator account. Declining the driver or service leaves the desktop installed. On a new installation, the startup profile is off and the service does not change CPU limits.
@@ -42,8 +52,7 @@ Desktop updates and uninstallation leave the service installed. To remove it, tu
 3. The last sensor you enable appears on top of the chart and first in **Readings**. Ctrl+click a selected sensor twice to bring it to the front.
 4. Ctrl+click again or use **×** beside a reading to remove it. A regular click on a card or sensor name returns to a single chart with a labelled vertical axis.
 
-![CPU temperature, package power and total CPU usage overlaid on the same timeline](docs/images/compare.png)
-
+![One-hour comparison with CPU usage on top of power and temperature](docs/images/compare.png)
 
 The overview uses orange for CPU temperature, cyan for CPU power, gray for total CPU usage, magenta for GPU temperature and blue for fan speed. The +12 V trace is purple. The small blue and red dots still mark minimum and maximum readings.
 
@@ -67,7 +76,6 @@ Percentiles use linear interpolation at zero-based index `(n - 1) × p` in the s
 
 ![CPU temperature with a P25–P75 body, a median mark and full minimum and maximum wicks](docs/images/candles.png)
 
-
 ## Restore your chart after a restart
 
 Stability Checker saves the selected sensors in layer order, the **Line** or **Candles** view, your preferred candle calculation and the 5-, 15- or 60-minute range when you change them. The file is local to your Windows account at `%LocalAppData%\StabilityChecker.Data\settings.json`. Both normal and tray launches restore the chart with current readings. Pausing, hovering and scrubbing through a previous recording do not save a frozen timestamp.
@@ -80,7 +88,7 @@ Drag the **Timeline** handle below the chart or click a point on the graph. When
 - Press **Home** for the earliest retained reading across all saved sessions and **End** for the newest. A single step across the break moves directly between the last pre-restart reading and the first post-restart reading.
 - Select **Live** to leave history and return to the current session. Recording continues while you inspect earlier readings.
 
-![Before restart with the timeline on a selected second and a five-minute voltage chart](docs/images/timeline.png)
+![Before restart with the lowest estimated +12 V reading selected on a five-minute chart](docs/images/timeline.png)
 
 ## Investigate a reading
 
@@ -101,6 +109,10 @@ Values marked **EST** are estimates. On the Gigabyte B760 DS3H DDR4 with an IT86
 <details>
 <summary>More screenshots</summary>
 
+**Single sensor**
+
+![CPU temperature over one hour with minimum and maximum markers and recent events](docs/images/temperature.png)
+
 **Event log**
 
 ![Event log with a voltage minimum and coincident CPU temperature and power peaks](docs/images/events.png)
@@ -114,6 +126,8 @@ Values marked **EST** are estimates. On the Gigabyte B760 DS3H DDR4 with an IT86
 ## Local storage and updates
 
 The built-in recorder samples approximately once per second. **Settings → Database size limit** sets the maximum size of `%LocalAppData%\StabilityChecker.Data\sensors.sqlite` in decimal MB. The default is **20 MB**. Enter a whole number from 1 to 500 and choose **Apply**. Reducing the limit requires confirmation and can permanently remove older measurements. The writer reads the new setting on its next sample.
+
+![Settings with a 20 MB database size limit, sensor access, CPU power limits and manual updates](docs/images/settings.png)
 
 The limit applies to the main database file, rounded down to whole SQLite pages. The WAL, shared memory, temporary files and CSV exports are separate. At capacity, the recorder reuses space from the oldest readings across all boots. There is no fixed time, row or boot count cutoff. Available history depends on sensor count and sampling rate. Settings and sensor data stay on the PC. Uninstalling the app leaves the recordings in place.
 
