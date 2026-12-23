@@ -17,7 +17,7 @@ sealed partial class Dashboard
         if (powerDialog != null) { powerDialog.Activate(); return; }
         if (disposed || renderOnly || !IsVisible || setupRunning || checking) return;
         panel = "settings";
-        powerDialog = new PowerDialog(this, PowerLimits.Supported);
+        powerDialog = new PowerDialog(this, CpuRange.Current);
         Rebuild();
         try { await powerDialog.ShowDialog(this); }
         finally
@@ -52,15 +52,16 @@ sealed partial class Dashboard
         readonly Control fields, profile, body;
         LimitPlan? baseline, startup;
         bool boot, profileKnown, restore, pendingSave, busy, writable;
-        readonly bool supported;
+        readonly CpuRange cpu;
+        bool supported => cpu.Supported;
         string readingHint = "Waiting for a live reading from the power service.";
         LimitPlan Input => new(Watts(pl1), Watts(pl2));
         static int Watts(NumericUpDown editor) => int.TryParse(editor.Text, out int watts) ? watts : 0;
 
-        public PowerDialog(Dashboard owner, bool supported)
+        public PowerDialog(Dashboard owner, CpuRange cpu)
         {
             host = owner;
-            this.supported = supported;
+            this.cpu = cpu;
             Title = "CPU power limits";
             FontFamily = owner.FontFamily;
             RequestedThemeVariant = owner.RequestedThemeVariant;
@@ -81,12 +82,12 @@ sealed partial class Dashboard
             };
             var close = Tap(Box(UI.Icon("close", 16), radius: 4, pad: new(6)), Cancel, "Cancel and close");
             var header = Col("*,Auto", title, close);
-            var info = Box(V(6, Text(supported ? "Intel Core i7-14700K  ·  CPU package only" : "CPU compatibility", 12, Sub),
+            var info = Box(V(6, Text(supported ? $"Intel Core {cpu.Model}  ·  CPU package only" : "CPU compatibility", 12, Sub),
                 status, times), Bg, 8, Line, new(14));
             if (!supported)
             {
                 status.Text = "This CPU is not supported.";
-                readingHint = "Power limits are available on the Intel Core i7-14700K.";
+                readingHint = "Requires a supported 12th–14th Gen Intel Core desktop CPU.";
             }
 
             fields = Col("*,*",
@@ -100,7 +101,8 @@ sealed partial class Dashboard
             ok.MinWidth = cancel.MinWidth = 100;
             var footer = H(10, ok, cancel).Middle();
             body = V(13, header, info, fields, V(5, explanation,
-                Text("125–253 W. Time windows do not set turbo duration. Brief overshoots are possible.", 12, Sub)),
+                Text(supported ? $"{cpu.Minimum}–{cpu.Maximum} W. Time windows do not set turbo duration. Brief overshoots are possible."
+                    : "Monitoring is available independently of power control.", 12, Sub)),
                 restoreRow, Rule(), profile, Rule(), footer);
             Content = WindowFrame(body, Card, new(20));
             pl1.PropertyChanged += OnEdit;
@@ -142,9 +144,9 @@ sealed partial class Dashboard
             catch { profileKnown = false; }
         }
 
-        static NumericUpDown Editor() => new()
+        NumericUpDown Editor() => new()
         {
-            Minimum = 125, Maximum = 253, Increment = 1, FormatString = "0",
+            Minimum = cpu.Minimum, Maximum = cpu.Maximum, Increment = 1, FormatString = "0",
             Width = 128, Height = 36, HorizontalAlignment = HorizontalAlignment.Left
         };
 
@@ -197,16 +199,16 @@ sealed partial class Dashboard
                 // The first live pair initializes blank fields. Never infer active limits
                 // from saved preferences or replace an edit during a later refresh.
                 var current = Editable(reply.Code);
-                writable = current != null && (reply.Code & (1 << 30)) == 0;
-                readingHint = current == null ? "The active limits are outside the editable range."
-                    : !writable ? "The CPU power limits are locked."
+                writable = (reply.Code & (1 << 30)) == 0;
+                readingHint = !writable ? "The CPU power limits are locked."
+                    : current == null ? "Current limits are outside the range below. Enter both targets to replace them."
                     : "Live readings refresh every 3 seconds. Edits stay in the fields below.";
-                if (current != null && current != baseline && !restore &&
-                    (baseline == null || (!pl1.IsKeyboardFocusWithin && !pl2.IsKeyboardFocusWithin &&
-                        Input == baseline && !ProfileChanged)))
+                if (current != baseline && !restore && !Edited && !ProfileChanged &&
+                    !pl1.IsKeyboardFocusWithin && !pl2.IsKeyboardFocusWithin)
                 {
                     baseline = current;
-                    SetValues(current);
+                    if (current != null) SetValues(current);
+                    else { pl1.Value = null; pl2.Value = null; }
                 }
                 UpdateDraft();
             }
@@ -226,10 +228,10 @@ sealed partial class Dashboard
             UpdateDraft();
         }
 
-        static LimitPlan? Editable(int code)
+        LimitPlan? Editable(int code)
         {
             int a = code & 32767, b = (code >> 15) & 32767;
-            return (a | b) % 8 == 0 && PowerLimits.Valid(a / 8, b / 8) ? new(a / 8, b / 8) : null;
+            return (a | b) % 8 == 0 && cpu.Allows(a / 8, b / 8) ? new(a / 8, b / 8) : null;
         }
 
         void ShowReading(LimitReply reply, string state)
@@ -242,16 +244,16 @@ sealed partial class Dashboard
             shortTime.Text = $"Register window is {burst}.";
         }
         bool ProfileChanged => boot != (startup != null) || pendingSave;
-        bool Edited => baseline != null && Input != baseline;
+        bool Edited => baseline != null ? Input != baseline : !string.IsNullOrEmpty(pl1.Text) || !string.IsNullOrEmpty(pl2.Text);
         bool NeedsPair => Edited || (boot && startup == null);
         bool CanConfirm => profileKnown && (restore ? supported :
-            (!NeedsPair || (writable && Input.Valid)));
+            (!NeedsPair || (writable && cpu.Allows(Input.PL1, Input.PL2))));
 
         void UpdateDraft()
         {
             var pair = Input;
-            explanation.Text = baseline == null ? "The fields show the active limits after the first reading."
-                : !pair.Valid ? "Use whole watts from 125 to 253. PL2 must be at least PL1."
+            explanation.Text = baseline == null && !writable ? "The fields show the active limits after the first reading."
+                : !cpu.Allows(pair.PL1, pair.PL2) ? $"Use whole watts from {cpu.Minimum} to {cpu.Maximum}. PL2 must be at least PL1."
                 : pair.PL1 == pair.PL2 ? $"Both targets are {pair.PL1} W. PL2 allows no extra power above PL1."
                 : $"PL2 allows up to {pair.PL2 - pair.PL1} W more than PL1 for short bursts.";
             var nextBoot = Edited || ProfileChanged ? pair : startup;

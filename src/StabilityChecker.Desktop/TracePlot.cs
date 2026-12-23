@@ -73,6 +73,7 @@ sealed class TracePlot : Control
             var grid = new Pen(B(Line), 1);
             double[] ticks = signal switch
             {
+                _ when signal.Key == "Battery_AC" => [0, 1],
                 _ when signal == Signal.Heat => [20, 40, 60, 80, 100],
                 _ when signal == Signal.Gpu => [20, 40, 60, 80],
                 _ when signal == Signal.Power => [0, 75, 150, 225, 300],
@@ -82,7 +83,7 @@ sealed class TracePlot : Control
             foreach (var value in ticks)
             {
                 double y = Math.Round(Y(value)) + .5;
-                DrawText(value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + (meta.Unit == "°C" ? "°" : meta.Unit == "%" ? "%" : ""), left - 10, y, Quiet, 11.5, 1);
+                DrawText(signal.Key == "Battery_AC" ? meta.Number(value) : value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + (meta.Unit == "°C" ? "°" : meta.Unit == "%" ? "%" : ""), left - 10, y, Quiet, 11.5, 1);
                 dc.DrawLine(grid, new(left, y), new(right, y));
             }
             int timeTicks = Math.Min(6, n - 1);

@@ -87,6 +87,24 @@ sealed partial class Dashboard
             var popup = TrayPanel(); popup.HorizontalAlignment = HorizontalAlignment.Right; popup.VerticalAlignment = VerticalAlignment.Bottom; popup.Margin = new(0, 0, 18, 42);
             scrim.Children.Add(popup);
         }
+        else if (panel == "sensors")
+        {
+            bool installed = Advanced.DriverVersion != null;
+            var enable = UI.Button("cpu", installed ? "Enable sensors" : "Install PawnIO", async () =>
+            {
+                panel = "settings";
+                await EnableSensors();
+            }, true);
+            var prompt = WindowFrame(V(12,
+                Col("*,Auto", Text("Enable hardware sensors", 18, Fg, 600), TinyClose()),
+                Text("Read CPU temperature, fan speeds and voltages on supported hardware.", 13, Sub),
+                Text(installed ? "PawnIO is installed. Approve Windows access for this session."
+                    : "Download the verified PawnIO driver, then enable sensors in Settings.", 13, Fg),
+                Text("For automatic access, select Install sensor service in Windows setup.", 12.5, Sub),
+                H(9, UI.Button("close", "Later", () => Toggle("sensors")), enable).Right()), Card, new(20));
+            prompt.Width = 495;
+            scrim.Children.Add(prompt.Middle());
+        }
         else if (panel == "sessions")
         {
             var list = V(3);
@@ -313,7 +331,7 @@ sealed partial class Dashboard
         {
             try
             {
-                await clipboard.SetTextAsync(report);
+                await clipboard.SetTextAsync(report + Environment.NewLine + "Graphics: " + Advanced.Graphics);
                 info = "Sensor report copied.";
             }
             catch (Exception) { info = "Could not copy the report."; }
@@ -360,7 +378,9 @@ sealed partial class Dashboard
             Rule().Pad(20), option(driver == null ? "PawnIO driver" : "PawnIO " + driver,
                 driver == null ? "Downloads the signed installer from GitHub." :
                 store.External ? "The background recorder owns sensor permissions." :
-                Advanced.Active ? "Sensor reader running. Copy the detected board inputs." :
+                SensorConnection.Active ? "Sensor service connected. Automatic access is active." :
+                Advanced.Active ? "Sensor reader running for this session." :
+                SensorConnection.Installed ? "Service disconnected. Enable access for this session." :
                 "Read CPU and board sensors for this session.", driverAction),
             Rule().Pad(20), option("CPU power limits", "Adjust PL1 and PL2 using the local power service.",
                 powerButton = UI.Button("bolt", "Power limits", OpenLimits)),

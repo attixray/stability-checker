@@ -4,28 +4,9 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
-using LibreHardwareMonitor.Hardware;
 using Microsoft.Win32;
 
 namespace StabilityChecker.Desktop;
-
-sealed class BoardDiscovery(long start)
-{
-    const int MaxRetries = 3;
-    int attempts;
-    long next = start + 1000;
-
-    internal bool ShouldRetry(long now)
-    {
-        if (attempts == MaxRetries || now < next) return false;
-        attempts++;
-        next = now + 1000 * (attempts + 1);
-        return true;
-    }
-
-    internal string Status(bool complete) =>
-        $"Super I/O readings: {(complete ? "ready" : "missing or incomplete")}. Discovery retries: {attempts}/{MaxRetries}.";
-}
 
 // Optional for the built-in recorder. No driver is installed or elevated
 // reader started implicitly. An external SQLite reader never needs elevation.
@@ -41,7 +22,9 @@ static class Advanced
     static Process? child;
     internal static string? DriverVersion => Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO",
         "DisplayVersion", null) as string;
-    public static bool Active => child is { HasExited: false };
+    internal static bool Manual => child is { HasExited: false };
+    internal static volatile string Graphics = "";
+    public static bool Active => Manual || SensorConnection.Active;
     static string Name(Guid id) => @"Local\StabilityChecker.Readings." + id.ToString("N");
     public static async Task<string> StartAsync(bool external)
     {
@@ -92,69 +75,34 @@ static class Advanced
         using var view = map.CreateViewAccessor();
         var board = BoardIdentity.Read();
         var catalog = ProfileFiles.Load();
-        var sensors = new Computer { IsCpuEnabled = true };
-        try
+        string expected = catalog.ExpectedChips(board);
+        using var source = new SensorSource();
+        source.Start();
+        int seq = 0;
+        while (!owner.HasExited)
         {
-            sensors.Open();
-            string? openError = null;
-            void OpenBoard()
-            {
-                try
-                {
-                    sensors.IsMotherboardEnabled = false;
-                    sensors.IsMotherboardEnabled = true;
-                    openError = null;
-                }
-                catch (Exception ex) { openError = ex.GetType().Name; }
-            }
-            OpenBoard();
-            int seq = 0;
-            var discovery = new BoardDiscovery(Environment.TickCount64);
-            string? lpc = null;
-            while (!owner.HasExited)
-            {
-                Dictionary<string, double> data = [];
-                var scan = new BoardScan(board, catalog);
-                NativeRecorder.Collect(sensors.Hardware, data, scan);
-                var report = scan.Report;
-                if (openError != null) report.Note($"Board initialization error: {openError}");
-                if (!scan.Complete)
-                {
-                    if (lpc == null)
-                    {
-                        try
-                        {
-                            var motherboard = sensors.Hardware.FirstOrDefault(h => h.HardwareType == HardwareType.Motherboard);
-                            lpc = SensorReport.LpcErrors(motherboard?.GetReport());
-                        }
-                        catch (Exception ex) { lpc = "LPC diagnostics unavailable: " + ex.GetType().Name; }
-                    }
-                    report.Note(lpc);
-                    if (discovery.ShouldRetry(Environment.TickCount64))
-                    {
-                        OpenBoard();
-                        lpc = null;
-                    }
-                }
-                report.Discovery = discovery.Status(scan.Complete);
-                byte[] diagnostic = Encoding.UTF8.GetBytes(report.ToString());
-                var bytes = JsonSerializer.SerializeToUtf8Bytes(data);
-                if (bytes.Length > ReadingCapacity || diagnostic.Length > SensorReport.MaximumBytes) return 6;
-                view.Write(0, ++seq); Thread.MemoryBarrier();
-                view.Write(4, bytes.Length);
-                view.Write(8, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                view.WriteArray(ReadingOffset, bytes, 0, bytes.Length);
-                view.Write(ReportLengthOffset, diagnostic.Length);
-                view.WriteArray(ReportOffset, diagnostic, 0, diagnostic.Length);
-                Thread.MemoryBarrier(); view.Write(0, ++seq);
-                if (owner.WaitForExit(970)) break;
-            }
+            Dictionary<string, double> data = [];
+            var scan = new BoardScan(board, catalog);
+            if (expected.Length > 0) scan.Report.Note("Catalog controllers: " + expected);
+            scan.Apply(source.Read(), data);
+            var report = scan.Report;
+            byte[] diagnostic = Encoding.UTF8.GetBytes(report.ToString());
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(data);
+            if (bytes.Length > ReadingCapacity || diagnostic.Length > SensorReport.MaximumBytes) return 6;
+            view.Write(0, ++seq); Thread.MemoryBarrier();
+            view.Write(4, bytes.Length);
+            view.Write(8, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            view.WriteArray(ReadingOffset, bytes, 0, bytes.Length);
+            view.Write(ReportLengthOffset, diagnostic.Length);
+            view.WriteArray(ReportOffset, diagnostic, 0, diagnostic.Length);
+            Thread.MemoryBarrier(); view.Write(0, ++seq);
+            if (owner.WaitForExit(970)) break;
         }
-        finally { sensors.Close(); }
         return 0;
     }
     internal static string? ReadReport()
     {
+        if (!Manual) return SensorConnection.Report;
         var bytes = ReadPayload(ReportLengthOffset, ReportOffset, SensorReport.MaximumBytes);
         return bytes == null ? null : Encoding.UTF8.GetString(bytes);
     }
@@ -173,7 +121,7 @@ static class Advanced
 
     static byte[]? ReadPayload(int lengthOffset, int offset, int limit)
     {
-        if (!Active) return null;
+        if (!Manual) return null;
         try
         {
             using var map = MemoryMappedFile.OpenExisting(Name(session), MemoryMappedFileRights.Read);

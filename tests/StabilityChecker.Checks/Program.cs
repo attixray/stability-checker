@@ -300,6 +300,21 @@ Console.WriteLine("OK  Saved own database, explicit source switches, diagnostics
 File.WriteAllText(settingsPath, "{");
 Assert(Settings.Load(settingsPath).Chart == null, "Invalid JSON fallback");
 Console.WriteLine("OK  First run, legacy settings, layer order, chart modes, preferred candles, ranges and invalid files");
+foreach (var (brand, low, high) in new[] {
+    ("Intel(R) Core(TM) i7-14700K", 125, 253), ("12th Gen Intel(R) Core(TM) i5-12400F", 65, 117),
+    ("13th Gen Intel(R) Core(TM) i7-13700", 65, 219), ("Intel(R) Core(TM) i5-14600KF", 125, 181),
+    ("Intel(R) Core(TM) i9-14900F", 65, 219), ("12th Gen Intel(R) Core(TM) i9-12900K", 125, 241) })
+{
+    var range = CpuRange.Match(brand);
+    Assert(range.Allows(low, high) && !range.Allows(low - 1, high) && !range.Allows(low, high + 1) &&
+        !range.Allows(high, low), "Per-model range " + brand);
+}
+foreach (string brand in new[] { "AMD Ryzen 9", "Intel(R) Core(TM) i7-14700HX", "Intel(R) Core(TM) i7-14700KS",
+    "Intel(R) Core(TM) i5-14500F", "13th Gen Intel(R) Core(TM) i7-14700K", "Intel(R) Core(TM) i7-8700" })
+    Assert(!CpuRange.Match(brand).Supported, "Reject unknown or mismatched CPU " + brand);
+Assert((new Settings { FileName = settingsPath, SensorOfferSeen = true }).Save() && Settings.Load(settingsPath).SensorOfferSeen,
+    "First-run sensor choice persists");
+Console.WriteLine("OK  CPU model guard, portable request format and sensor prompt persistence");
 const ulong originalLimits = 0x004387E800DF87E8UL;
 var targetLimits = PowerLimits.Encode(originalLimits, 180, 180);
 var windows = PowerLimits.Windows(0xA0E03UL, targetLimits);
@@ -312,7 +327,7 @@ foreach (var blocked in new[] { originalLimits | (1UL << 63), originalLimits & ~
     try { PowerLimits.Encode(blocked, 180, 180); throw new Exception("Write should be blocked"); }
     catch (InvalidOperationException) { }
 }
-Assert(!PowerLimits.Valid(124, 180) && !PowerLimits.Valid(181, 180) && !PowerLimits.Valid(180, 254)
+Assert(!PowerLimits.Valid(64, 180) && !PowerLimits.Valid(181, 180) && !PowerLimits.Valid(180, 254)
     && PowerLimits.Valid(125, 253), "Reject invalid package limits");
 File.WriteAllText(settingsPath, """{"Light":true,"StartupLimits":{"PL1":150,"PL2":180}}""");
 var migrated = Settings.Load(settingsPath);
@@ -327,7 +342,7 @@ foreach (var operation in new[] { new LimitRequest(LimitAction.Read), new LimitR
     new LimitRequest(LimitAction.EnableBoot, 150, 180), new LimitRequest(LimitAction.DisableBoot), new LimitRequest(LimitAction.Restore) })
     Assert(LimitRequest.TryParse(operation.Encode(), out var parsed) && parsed == operation, "Power service request");
 foreach (byte[] bad in new byte[][] {
-    [], [83,67,80,1,1,150,180,0], [83,67,80,1,2,124,180,0], [83,67,80,1,2,151,150,0],
+    [], [83,67,80,1,1,150,180,0], [83,67,80,1,2,64,180,0], [83,67,80,1,2,151,150,0],
     [83,67,80,1,2,150,254,0], [83,67,80,1,5,150,180,0], [83,67,80,1,3,180,150,0], [83,67,80,1,4,0,180,0], [83,67,80,2,1,0,0,0], [83,67,80,1,1,0,0,1] })
     Assert(!LimitRequest.TryParse(bad, out _), "Invalid power service requests must be rejected");
 var bootRequest = new LimitRequest(LimitAction.EnableBoot, 150, 180);
@@ -419,9 +434,9 @@ Console.WriteLine("OK  Power service commands, validation and readback");
     var failing = DeviceProbe.Create();
     var good = DeviceProbe.Create();
     ((DeviceProbe)failing).Fail = true;
-    NativeRecorder.Collect([failing, good], []);
+    new SensorFrame().Collect([failing, good]);
     ((DeviceProbe)failing).Fail = false;
-    NativeRecorder.Collect([failing, good], []);
+    new SensorFrame().Collect([failing, good]);
     Assert(((DeviceProbe)failing).Updates == 2 && ((DeviceProbe)good).Updates == 2,
         "An unavailable device is retried and does not interrupt the next one");
     Console.WriteLine("OK  Sensor collection survives a failing hardware update");

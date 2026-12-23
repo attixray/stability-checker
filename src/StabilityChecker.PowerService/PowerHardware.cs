@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using StabilityChecker.Desktop;
 
-// Only the service links the driver. Inputs are validated before opening PawnIO.
+// Only the power service writes package limits. Validate before opening PawnIO.
 static class PowerHardware
 {
     const string Library = @"C:\Program Files\PawnIO\PawnIOLib.dll";
@@ -16,7 +16,8 @@ static class PowerHardware
     internal static LimitReply Execute(LimitRequest request)
     {
         if (!request.Valid || request.Action is not (LimitAction.Read or LimitAction.Apply or LimitAction.Restore)) return new(-4);
-        if (!PowerLimits.Supported) return new(-1);
+        if (!CpuRange.Current.Supported) return new(-1);
+        if (request.Action == LimitAction.Apply && !CpuRange.Current.Allows(request.PL1, request.PL2)) return new(-4);
         using var stream = typeof(PowerHardware).Assembly.GetManifestResourceStream("IntelMSR.bin")!;
         var module = new byte[stream.Length];
         stream.ReadExactly(module);

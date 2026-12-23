@@ -48,7 +48,7 @@ $argsCsc=@('/nologo','/target:winexe','/platform:x64','/optimize+','/warnaserror
     '/r:System.ServiceProcess.dll','/r:System.IO.Compression.dll',
     "/r:$framework\WPF\PresentationFramework.dll","/r:$framework\WPF\PresentationCore.dll",
     "/r:$framework\WPF\WindowsBase.dll",'/r:System.Xaml.dll',
-    $constants,"$source\Setup.cs","$source\ServiceSetup.cs")
+    $constants,"$root\src\StabilityChecker.Desktop\CpuRange.cs","$source\Setup.cs","$source\ServiceSetup.cs")
 & (Join-Path $framework 'csc.exe') @argsCsc
 if($LASTEXITCODE){throw 'Setup wizard compilation failed'}
 $check=Start-Process -FilePath $wrapper -ArgumentList '--verify-package' -Wait -WindowStyle Hidden -PassThru

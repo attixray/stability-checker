@@ -17,7 +17,9 @@ internal readonly record struct LimitRequest(LimitAction Action, int PL1 = 0, in
         _ => false
     };
     internal const string Parameters = @"SYSTEM\CurrentControlSet\Services\StabilityCheckerPower\Parameters";
-    internal const string ValueName = "BootLimitsV1";
+    // The original boot profile was only offered on the 14700K.
+    internal static string ValueName => CpuRange.Current.Model == "i7-14700K"
+        ? "BootLimitsV1" : "BootLimitsV1-" + CpuRange.Current.Model;
     internal static LimitRequest? BootProfile(object? value) =>
         value is byte[] data && TryParse(data, out var saved) && saved.Action == LimitAction.EnableBoot
             ? saved : null;

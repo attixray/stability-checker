@@ -60,7 +60,7 @@ static class PowerDialogChecks
         CheckFrame(dialog, false);
         Dashboard.PowerDialog Open()
         {
-            var d = new Dashboard.PowerDialog(owner, true);
+            var d = new Dashboard.PowerDialog(owner, CpuRange.Match("Intel(R) Core(TM) i7-14700K"));
             d.Show();
             Dispatcher.UIThread.RunJobs();
             d.UpdateLayout();

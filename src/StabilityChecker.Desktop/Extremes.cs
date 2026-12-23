@@ -12,7 +12,7 @@ sealed partial class Dashboard
         Remember();
         page = View.Overview;
         panel = "";
-        group = data.Table(0).Contains(signal) ? 0 : data.Table(1).Contains(signal) ? 1 : 2;
+        group = signal.IsBattery ? 3 : data.Table(0).Contains(signal) ? 0 : data.Table(1).Contains(signal) ? 1 : 2;
         Rebuild();
     }
 
@@ -50,7 +50,7 @@ sealed partial class Dashboard
         var labels = Col(cols, Text("Sensor", 12, Sub), Text("Trend", 12, Sub), Text(data.Prior ? "Last" : "Current", 12, Sub).Right(),
             ExtremeHeader(true), ExtremeHeader(false), new Border()).Pad(18);
         var rows = new List<Control>();
-        foreach (var index in new[] { 0, 2, 1 })
+        foreach (var index in new[] { 0, 2, 1, 3 })
         {
             foreach (var signal in data.Table(index))
             {

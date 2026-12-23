@@ -4,8 +4,8 @@ namespace StabilityChecker.Desktop;
 
 record Metric(string Name, string Unit, string Icon, string Color, double Low, double High, int Decimals = 0)
 {
-    public string Number(double n) => double.IsNaN(n) ? "—" : n.ToString(Decimals == 0 ? "#,0" : "F" + Decimals, CultureInfo.InvariantCulture);
-    public string Format(double n) => Number(n) + (double.IsNaN(n) ? "" : " " + Unit);
+    public string Number(double n) => double.IsNaN(n) ? "—" : Unit.Length == 0 ? (n >= .5 ? "On" : "Off") : n.ToString(Decimals == 0 ? "#,0" : "F" + Decimals, CultureInfo.InvariantCulture);
+    public string Format(double n) => Number(n) + (double.IsNaN(n) || Unit.Length == 0 ? "" : " " + Unit);
 }
 record Incident(int Second, string Title, string Detail, string Icon, string Color, Signal Channel);
 record Stat(double Min, double Mean, double Max, int Count, int MinAge, int MaxAge);
@@ -23,15 +23,17 @@ sealed class Samples(bool prior)
     public static readonly Signal[] Cards = [Signal.Heat, Signal.Power, Signal.Load, Signal.Gpu, Signal.Fan];
     readonly Dictionary<Signal, int> boardCounts = [];
     internal int ChannelRevision { get; private set; }
-    Signal[]? cooling;
+    Signal[]? cooling, batteries;
     static readonly StringComparer ChannelOrder = StringComparer.Create(CultureInfo.InvariantCulture, CompareOptions.NumericOrdering);
 
     internal Signal[] Table(int group) => group switch
     {
         0 => [Signal.CoreV, Signal.V12, Signal.V5, Signal.V33],
-        1 => cooling ??= [.. boardCounts.Keys.OrderByDescending(s => s.IsFan)
+        1 => cooling ??= [.. boardCounts.Keys.Where(s => !s.IsBattery && s != Signal.GpuPower).OrderByDescending(s => s.IsFan)
             .ThenBy(s => s.Key, ChannelOrder), Signal.GpuFan],
-        _ => [Signal.Heat, Signal.Power, Signal.Load, Signal.Gpu]
+        3 => batteries ??= boardCounts.Keys.Where(s => s.IsBattery).OrderBy(s => s.Key, ChannelOrder).ToArray(),
+        _ => boardCounts.ContainsKey(Signal.GpuPower) ? [Signal.Heat, Signal.Power, Signal.Load, Signal.Gpu, Signal.GpuPower]
+            : [Signal.Heat, Signal.Power, Signal.Load, Signal.Gpu]
     };
 
     internal Signal FanCard => Table(1).FirstOrDefault(s => s.IsFan && Window(s).Stats.Count > 0, Signal.NoFan);
@@ -47,7 +49,7 @@ sealed class Samples(bool prior)
             else boardCounts.Remove(channel);
             if (before == 0 || after == 0)
             {
-                cooling = null;
+                cooling = batteries = null;
                 ChannelRevision++;
             }
         }
@@ -109,7 +111,7 @@ sealed class Samples(bool prior)
     public void Replace(long boot, IEnumerable<Reading> input)
     {
         boardCounts.Clear();
-        cooling = null;
+        cooling = batteries = null;
         ChannelRevision++;
         Boot = boot; rows.Clear(); cache.Clear(); Now = 0; Append(input);
     }
@@ -232,7 +234,7 @@ sealed class Samples(bool prior)
         }
         return b.ToString();
     }
-    Signal[] ExportChannels() => [.. Signal.Fixed, .. Table(1).Where(s => s.Index < 0)];
+    Signal[] ExportChannels() => [.. Signal.Fixed, .. boardCounts.Keys.OrderBy(s => s.Key, ChannelOrder)];
 
     public string Export()
     {

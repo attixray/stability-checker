@@ -6,24 +6,30 @@ Stability Checker records Windows hardware readings in a size-limited database s
 
 ![Default five-minute view with CPU temperature, usage and power overlaid above the recording timeline and voltage readings](docs/images/overview.png)
 
-*Screenshots show Stability Checker 1.0.20 with simulated readings.*
+*The setup preview shows 1.0.23. Dashboard screenshots use simulated readings from 1.0.20.*
 
 ## First recording
 
-1. Run `StabilityChecker-win-Setup.exe`. The app installs for the current Windows user and includes the .NET runtime. You can leave the [optional CPU power service](#optional-windows-service) unchecked for monitoring only. The app and installer are unsigned.
-2. Open **Settings**. For additional CPU and motherboard sensors, choose **Install PawnIO** if offered. The app downloads the signed [PawnIO installer](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0) and checks its SHA-256 digest. Approve the installation in Windows, then choose **Enable sensors** to start the elevated reader for this session. Available sensors depend on your hardware and permissions.
-3. Turn on **Start at sign-in** and leave **When closing → Hide to tray** selected. The dashboard starts in the notification area after you sign in. Click its icon to reopen it. The built-in recorder runs while the app is open or in the tray. Enable elevated sensor access again after restarting the app if needed.
+1. Run `StabilityChecker-win-Setup.exe`. The app installs for your Windows account and includes the .NET runtime. The app and installer are unsigned.
+2. Select **Install sensor service** for automatic sensor access after each restart. Setup selects **Install PawnIO sensor driver** when required. Approve the driver and service prompts during setup. You can also install PawnIO alone and choose **Enable sensors** on first launch or in **Settings** for one session. The [CPU power service](#optional-windows-service) is a separate option.
+3. Turn on **Start at sign-in** and leave **When closing → Hide to tray** selected. The dashboard starts in the notification area after you sign in. Click its icon to reopen it. The built-in recorder runs while the app is open or in the tray. With the sensor service installed, the built-in recorder reconnects automatically.
 4. After a reboot, drag left to **Before restart** on the timeline or use **Current session → Before restart**. This view becomes available once a recording exists from the previous boot. It can contain readings from a normal shutdown or an unexpected restart.
+
+## Notebook monitoring
+
+**Sensor readings → Battery** appears when a recording contains battery data. Windows supplies total charge and AC power status. Each detected pack can also report charge, signed power in watts, voltage, wear and temperature. Positive power means charging and negative power means discharging. These channels work with comparison charts, Min & Max, retained history and CSV export. **Processors** includes GPU power when available. Integrated Intel graphics temperatures depend on driver telemetry.
+
+On recognized Lenovo ThinkPads, the elevated reader queries the embedded controller through PawnIO for fan speed and temperature channels. This includes the T450, T470 and X390 layouts tested with simulated readings. On systems with a shared fan tachometer, the reader reports the selected fan and leaves selection to firmware. Check **Settings → Copy sensor report** for the selected layout and missing readings.
 
 ## CPU power limits
 
-On the Intel Core i7-14700K with PawnIO and the [optional Windows service](#optional-windows-service) installed, open **Settings → Power limits**. The modal dialog reads the active limits immediately and every three seconds until closed. The fields and the option to enable startup become available after a valid, unlocked reading. The live reading can change while you edit without replacing your draft. The startup row shows which limits the service will use, even when they differ from the live limits.
+With PawnIO and the [optional CPU power service](#optional-windows-service) installed on a supported Intel desktop processor, open **Settings → Power limits**. The modal dialog reads the active limits immediately and every three seconds until closed. The fields and the option to enable startup become available after a valid, unlocked reading. The live reading can change while you edit without replacing your draft. The startup row shows which limits the service will use, even when they differ from the live limits.
 
 ![CPU power limits dialog showing live readings, 180 W and 220 W targets, and the startup profile enabled](docs/images/power-limits.png)
 
 PL1 limits average CPU package power over sustained work. PL2 responds to short power spikes. For example, 180 W / 220 W allows an extra 40 W for bursts, while 180 W / 180 W provides no extra burst allowance. Brief overshoots can still occur. For example, a PL1 time constant (Tau) of 56 seconds controls how quickly the average responds, while a PL2 register window of 2.44 milliseconds relates to short spikes. Neither sets a fixed duration for turbo. The dialog displays the time windows from the CPU register. These limits apply to CPU package power only. See [Intel's package power control definitions](https://cdrdv2-public.intel.com/743844/743844-015.pdf#page=77).
 
-Enter 125–253 W for each, with PL1 at or below PL2. Press **OK** to apply and save edited limits and return to Settings. **Cancel**, **Esc** and **×** discard unconfirmed edits. The service checks the package lock and verifies writes twice. It leaves the time windows and BIOS settings unchanged.
+Enter whole watts within the displayed range, with PL1 at or below PL2. The [model table](src/StabilityChecker.Desktop/CpuRange.cs) covers selected 12th–14th Gen Intel Core i5, i7 and i9 desktop processors. For example, an i5-12400 accepts 65–117 W and an i7-14700K accepts 125–253 W. Available settings depend on the package power units and firmware lock. Press **OK** to apply and save edited limits and return to Settings. **Cancel**, **Esc** and **×** discard unconfirmed edits. The service checks the package lock and verifies writes twice. It leaves the time windows and BIOS settings unchanged.
 
 **Remove override** queues a reset. Choose **Undo** to cancel it. Confirming with **OK** turns off the startup profile and restores the PL1 and PL2 values that were active before Stability Checker first changed them during this Windows boot. The protected rollback record expires on reboot. If no record exists or a different controller has changed the pair, the service leaves the live values alone.
 
@@ -31,17 +37,16 @@ Turn on **Apply saved targets at Windows startup** and press **OK** to use the d
 
 ### Optional Windows service
 
-Run the Windows x64 setup and select **Install CPU power service (optional)** to add **Stability Checker Power** (`StabilityCheckerPower`). This option is off by default and requires an Intel Core i7-14700K. The desktop and the service each include a .NET runtime. No SDK, PowerShell scripts or separate runtime installation are needed.
+The installer offers two independent services. Both start with Windows, run as LocalSystem with restricted privileges, depend on PawnIO and restrict access to the installing account and SYSTEM.
 
-![Windows setup with the optional CPU power service unchecked and a notice about installing PawnIO](docs/images/setup.png)
+![Setup with automatic sensor access selected on a PC without CPU limit support](docs/images/setup.png)
 
-1. If PawnIO is missing, setup offers to download its official installer from GitHub. It checks the SHA-256 digest before launching it. Finish the driver installation and approve the Windows prompt. If the driver needs a reboot, run setup again after restarting Windows.
-2. Approve the service prompt with the same Windows administrator account. Declining the driver or service leaves the desktop installed. On a new installation, the startup profile is off and the service does not change CPU limits.
-3. To add the service later or update it, run the full setup again and select the optional service checkbox. A service update keeps your settings and restarts the service only if it was running. An enabled startup profile is applied when it restarts. Silent setup (`--silent`) and in-app updates install the desktop only.
+- **Install sensor service** adds `StabilityCheckerSensors`. The service sends readings through a local read-only pipe while the built-in recorder is connected. The desktop app owns profile matching and SQLite recording. Automatic service startup alone does not record data before sign-in.
+- **Install CPU power service** adds `StabilityCheckerPower` on supported Intel desktop processors. Its startup profile is off by default. This service accepts only the operations described above. Any process running as the installing account can request them.
 
-The installer places the service under `Program Files\StabilityChecker.PowerService` with write access restricted to administrators and SYSTEM. The service runs as LocalSystem with a restricted privilege list and depends on PawnIO. It accepts a fixed set of commands from the installing Windows account and SYSTEM over a local named pipe. Any process running as that user can request these operations. There is no network listener or general register API. If the service is unavailable, the controls report an error without requesting elevation.
+If required, setup downloads the [official PawnIO installer](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0) and checks its SHA-256 digest. If Windows requests a driver reboot, complete it and rerun setup. Approve service installation with the same administrator account. Run the full installer again to add or update either service. Updating a running power service restarts it and reapplies any enabled startup profile.
 
-Desktop updates and uninstallation leave the service installed. To remove it, turn off **Apply saved targets at Windows startup**, then run `Stop-Service StabilityCheckerPower` and `Remove-Service StabilityCheckerPower` in an elevated PowerShell 7 session. Once the service is gone, remove its installation folder. Reboot to restore the firmware limits.
+Silent setup (`--silent`) and in-app updates install the desktop only. Desktop uninstallation leaves the selected services in place. To remove a service, first disable any startup power profile, then run `Stop-Service` followed by `Remove-Service` with that service's name in an elevated PowerShell 7 session. After removal, delete the corresponding folder under `Program Files` (`StabilityChecker.SensorService` or `StabilityChecker.PowerService`).
 
 ## Compare sensors
 
@@ -106,9 +111,9 @@ In **Min & Max**, select **5 min**, **15 min** or **60 min**. Blue dots mark the
 
 ## Motherboard sensors
 
-The 1.0.22 source includes an offline database covering **761 distinct motherboard names**. The Intel and AMD Gigabyte catalogs list 504 and 255 names respectively. Additional profiles cover the ASUS P8H77-I and Biostar A960D+V2. These counts describe the catalog. Actual readings depend on the controller, board revision, firmware and driver access. The optional Intel power service is separate from sensor monitoring.
+The offline database covers **900 distinct motherboard names**. The Intel and AMD Gigabyte catalogs list 504 and 255 names respectively. The other 141 names include ASUS, MSI, ASRock, Intel, Fujitsu and Supermicro boards from the [lm-sensors community](https://github.com/lm-sensors/lm-sensors/tree/cb9a02a34035bfac3029cc1f4d981d099586a2cf/configs). Some entries identify a controller and its channel names only. Readable channels depend on the controller, firmware, driver and Windows library support.
 
-- Open **Settings → Enable sensors** with the built-in recorder. **Cooling** lists fan speeds and temperatures across controllers. Each row identifies the chip and channel. A stopped fan can report 0 RPM. Missing samples appear as gaps.
+- Use the sensor service or **Settings → Enable sensors** with the built-in recorder. **Cooling** lists fan speeds and temperatures across controllers. Each row identifies the chip and channel. A stopped fan can report 0 RPM. Missing samples appear as gaps.
 - **Voltages** shows named supply rails from LibreHardwareMonitor. When the manufacturer, board and chip match a profile, the recorder can also convert raw inputs using the documented voltage dividers. For example, the Gigabyte B660M DS3H DDR4 and B760 DS3H DDR4 profiles for IT8689E use the same three dividers. Where several configurations match, only shared mappings are used.
 - Values marked **EST** are estimates. One-second samples can miss brief voltage drops. A low reading alone cannot identify the cause of a reboot.
 - On other hardware, the recorder uses available LibreHardwareMonitor readings. Unidentified voltage inputs stay in the local diagnostic report.
@@ -153,7 +158,7 @@ The limit applies to the main database file, rounded down to whole SQLite pages.
 
 If you already use a compatible background recorder, **Settings → Data source → Choose file** opens its SQLite database read-only. Choosing the built-in database switches back to local recording. **Auto** restores discovery. When the status bar shows **Background recorder**, that process manages recording and permissions. The compatible auto-discovered recorder also reads its size setting from a `.limit-mb` file alongside its database. Other external databases are read-only and manage retention independently.
 
-Choose **Settings → Updates → Check for updates** to check GitHub Releases manually. Choose **Apply & restart** for an application update. When the application is current, the same check looks for a newer [profile database](src/StabilityChecker.Desktop/Profiles/version.json). Choose **Update profiles** to download it, then restart the app and enable sensors again. The app verifies the catalog hashes before replacing the local copy. If the cache is damaged, the reader uses the bundled database. Monitoring works offline.
+Choose **Settings → Updates → Check for updates** to check GitHub Releases manually. Choose **Apply & restart** for an application update. When the application is current, the same check looks for a newer [profile database](src/StabilityChecker.Desktop/Profiles/version.json). Choose **Update profiles** to download it, then restart the app. For manual access, enable sensors again. The app verifies the catalog hashes before replacing the local copy. If the cache is damaged, the reader uses the bundled database. Monitoring works offline.
 
 ## Build from source
 
@@ -166,10 +171,10 @@ dotnet run --project tests/StabilityChecker.Checks -c Release --no-build
 dotnet run --project src/StabilityChecker.Desktop -c Release --no-build
 ```
 
-To run the checks and build the Windows installer and update feed, use a fresh version number for each release. The packaging script compiles a small WPF setup wizard with the .NET Framework compiler included with Windows. The wizard embeds the Velopack desktop installer and the self-contained power service.
+To run the checks and build the Windows installer and update feed, use a fresh version number for each release. The packaging script compiles a small WPF setup wizard with the .NET Framework compiler included with Windows. The wizard embeds the Velopack desktop installer and the self-contained Windows service payload.
 
 ```powershell
-./scripts/Pack.ps1 -Version 1.0.22
+./scripts/Pack.ps1 -Version 1.0.23
 ```
 
 Publish the three files from `artifacts/releases/<version>/` together in the same GitHub release. Users only need the setup EXE. Velopack reads `releases.win.json` and downloads the matching full `.nupkg` for in-app updates.

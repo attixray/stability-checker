@@ -1,5 +1,3 @@
-using Microsoft.Win32;
-
 namespace StabilityChecker.Desktop;
 
 static class PowerLimits
@@ -7,10 +5,9 @@ static class PowerLimits
     internal const ulong Fields = 0x00007FFF00007FFFUL;
     internal const ulong Enable = 0x0000800000008000UL;
     internal const ulong Lock = 1UL << 63;
-    internal static bool Supported => (Registry.GetValue(
-        @"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString", "") as string)?.Trim()
-        == "Intel(R) Core(TM) i7-14700K";
-    internal static bool Valid(int pl1, int pl2) => pl1 >= 125 && pl1 <= pl2 && pl2 <= 253;
+    // The wire format covers all supported models. The UI and service also
+    // enforce the detected processor's own range before saving or applying.
+    internal static bool Valid(int pl1, int pl2) => pl1 >= 65 && pl1 <= pl2 && pl2 <= 253;
     internal static ulong Encode(ulong original, int pl1, int pl2)
     {
         if (!Valid(pl1, pl2) || (original & (Enable | Lock)) != Enable) throw new InvalidOperationException();
@@ -24,7 +21,7 @@ static class PowerLimits
         -1 => "Unsupported CPU or power units.",
         -2 => "PawnIO is unavailable. Check the driver and permissions.",
         -3 => "A power limit is disabled. No changes made.",
-        -4 => "Choose 125–253 W with PL1 at or below PL2.",
+        -4 => "Choose supported limits with PL1 at or below PL2.",
         -5 => "Write not verified. Check the live limits before retrying.",
         -6 => "Power service unavailable. Check the Windows service.",
         -8 => "Could not disable the startup profile.",

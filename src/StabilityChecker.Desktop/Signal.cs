@@ -15,11 +15,13 @@ sealed record Signal(string Key, Metric Metric, int Index = -1)
     internal static readonly Signal V33 = new("Rail_3V3_est_V", new("+3.3 V", "V", "plug", "#DA91FA", 3.1, 3.55, 3), 6);
     internal static readonly Signal GpuFan = new("GPU_fan_RPM", new("GPU fan", "RPM", "fan", "#80D1FF", 1600, 2600), 7);
     internal static readonly Signal Load = new("CPU_load_pct", new("CPU usage", "%", "usage", "#BEC3CB", 0, 100), 8);
+    internal static readonly Signal GpuPower = new("GPU_Power_W", new("GPU power", "W", "bolt", "#BA8CFF", 0, 150));
     internal static readonly Signal[] Fixed = [Heat, Power, Gpu, CoreV, V12, V5, V33, GpuFan, Load];
 
     static readonly string[] FanColors = ["#64AEFF", "#458CEB", "#598BD9", "#6BB9FF", "#818CFF", "#76A1D0"];
     internal bool IsFan => Index < 0 && Metric.Unit == "RPM";
-    internal bool Estimated => Metric.Unit == "V" && this != CoreV;
+    internal bool IsBattery => Key.StartsWith("Battery_", StringComparison.Ordinal);
+    internal bool Estimated => this == V12 || this == V5 || this == V33;
     internal static readonly Signal NoFan = Parse("MB_legacy_0_Fan_1_RPM")!;
     internal static readonly Signal Fan = Parse("MB_it8689e_0_Fan_1_RPM")!;
     internal static readonly Signal Board = Parse("MB_it8689e_0_Temp_3_C")!;
@@ -30,6 +32,8 @@ sealed record Signal(string Key, Metric Metric, int Index = -1)
         if (key is not { Length: > 0 and <= 80 }) return null;
         foreach (var signal in Fixed)
             if (signal.Key == key) return signal;
+        if (key == GpuPower.Key) return GpuPower;
+        if (key.StartsWith("Battery_", StringComparison.Ordinal)) return BatteryMonitor.Channel(key);
         if (!key.StartsWith("MB_", StringComparison.Ordinal)) return null;
         if (key.StartsWith("MB_ITE_IT8689E_", StringComparison.Ordinal))
             key = key.Replace("MB_ITE_IT8689E_", "MB_it8689e_0_").Replace("_Temperature_", "_Temp_");
@@ -42,6 +46,7 @@ sealed record Signal(string Key, Metric Metric, int Index = -1)
         string chip = match.Groups[1].Value.ToUpperInvariant();
         int instance = int.Parse(match.Groups[2].Value);
         int number = int.Parse(match.Groups[4].Value);
+        if (chip == "THINKPAD") chip = "ThinkPad";
         if (instance > 0) chip += $" #{instance + 1}";
         string suffix = chip == "LEGACY" ? "" : $" · {chip}";
         return fan

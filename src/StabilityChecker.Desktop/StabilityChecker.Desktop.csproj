@@ -6,7 +6,7 @@
     <RootNamespace>StabilityChecker.Desktop</RootNamespace>
     <AssemblyName>StabilityChecker</AssemblyName>
     <Product>Stability Checker</Product>
-    <Version>1.0.22</Version>
+    <Version>1.0.23</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>

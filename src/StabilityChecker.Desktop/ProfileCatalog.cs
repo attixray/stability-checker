@@ -90,12 +90,14 @@ sealed class ProfileCatalog
             profiles[("GIGABYTE", key.Model, key.Chip)] = BoardProfile.Consensus(choices);
         foreach (var item in additional ?? [])
         {
-            if (item is not { Vendor: "ASUS" or "BIOSTAR", Model.Length: > 0, Chip.Length: > 0, Labels: not null, Dividers: not null })
+            if (item is not { Vendor.Length: > 0 and <= 48, Model.Length: > 0 and <= 90, Chip.Length: > 0 and <= 24,
+                    Labels: not null, Dividers: not null } || !item.Chip.All(char.IsAsciiLetterOrDigit))
                 throw new InvalidDataException("Invalid board profile.");
             var profile = new BoardProfile();
             foreach (var (input, label) in item.Labels)
             {
-                if (string.IsNullOrEmpty(label) || label.Length > 64) throw new InvalidDataException("Invalid label.");
+                if (!Regex.IsMatch(input, @"\A(in|fan|temp)[0-9]{1,4}\z") || string.IsNullOrEmpty(label) || label.Length > 64)
+                    throw new InvalidDataException("Invalid label.");
                 profile.Labels[input] = label;
             }
             foreach (var (input, gain) in item.Dividers)
@@ -109,15 +111,27 @@ sealed class ProfileCatalog
         }
     }
 
-    internal BoardProfile? Find(string manufacturer, string model, string chip)
-    {
-        string vendor = manufacturer.Trim().ToUpperInvariant() switch
+    static string Vendor(string manufacturer) => manufacturer.Trim().ToUpperInvariant() switch
         {
             "GIGABYTE TECHNOLOGY CO., LTD." => "GIGABYTE",
             "ASUSTEK COMPUTER INC." => "ASUS",
             "BIOSTAR GROUP" => "BIOSTAR",
+            "MICRO-STAR INTERNATIONAL CO., LTD." or "MICRO-STAR INTERNATIONAL CO., LTD" => "MSI",
+            "INTEL CORPORATION" => "INTEL",
+            "FUJITSU TECHNOLOGY SOLUTIONS" or "FUJITSU SIEMENS" => "FUJITSU",
+            "SUPERMICRO COMPUTER INC." or "SUPER MICRO COMPUTER, INC." => "SUPERMICRO",
+            "HEWLETT-PACKARD" => "HP",
+            "INSIDE TECHNOLOGY" => "INSIDETECHNOLOGY",
             var name => name
         };
-        return profiles.GetValueOrDefault((vendor, model.Trim().ToUpperInvariant(), chip.ToLowerInvariant()));
+
+    internal BoardProfile? Find(string manufacturer, string model, string chip) =>
+        profiles.GetValueOrDefault((Vendor(manufacturer), model.Trim().ToUpperInvariant(), chip.ToLowerInvariant()));
+
+    internal string ExpectedChips(BoardIdentity board)
+    {
+        var manufacturer = Vendor(board.Manufacturer);
+        return string.Join(", ", profiles.Keys.Where(k => k.Vendor == manufacturer &&
+            k.Model.Equals(board.Model.Trim(), StringComparison.OrdinalIgnoreCase)).Select(k => k.Chip));
     }
 }

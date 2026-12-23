@@ -5,11 +5,15 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>1.0.18</Version>
+    <Version>1.0.23</Version>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
+    <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
+    <Compile Include="../StabilityChecker.Desktop/SensorSource.cs" Link="SensorSource.cs" />
+    <Compile Include="../StabilityChecker.Desktop/ThinkPadReader.cs" Link="ThinkPadReader.cs" />
+    <Compile Include="../StabilityChecker.Desktop/CpuRange.cs" Link="CpuRange.cs" />
     <Compile Include="../StabilityChecker.Desktop/PowerLimits.cs" Link="PowerLimits.cs" />
     <Compile Include="../StabilityChecker.Desktop/PowerProtocol.cs" Link="PowerProtocol.cs" />
     <EmbeddedResource Include="../StabilityChecker.Desktop/Assets/IntelMSR.bin" LogicalName="IntelMSR.bin" />

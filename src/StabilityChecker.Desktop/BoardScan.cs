@@ -25,23 +25,32 @@ sealed class BoardScan(BoardIdentity board, ProfileCatalog catalog)
     internal static string? RailKey(string name) =>
         string.Concat(name.Where(c => !char.IsWhiteSpace(c))).ToUpperInvariant() switch
         {
-            "+12V" or "12V" => Signal.V12.Key,
-            "+5V" or "5V" => Signal.V5.Key,
+            "+12V" or "12V" or "+12.0V" or "12.0V" => Signal.V12.Key,
+            "+5V" or "5V" or "+5.0V" or "5.0V" => Signal.V5.Key,
             "+3.3V" or "3.3V" => Signal.V33.Key,
             _ => null
         };
 
-    internal void Read(IHardware device, Dictionary<string, double> readings)
+    internal void Apply(SensorFrame frame, Dictionary<string, double> readings)
     {
-        bool superIo = device.HardwareType == HardwareType.SuperIO;
+        foreach (var (key, value) in frame.Values)
+            if (Signal.Parse(key) != null && double.IsFinite(value)) readings.TryAdd(key, value);
+        foreach (var chip in frame.Chips) Read(chip, readings);
+        Finish(readings);
+        foreach (string note in frame.Notes) Report.Note(note);
+        Report.Discovery = frame.Discovery;
+    }
+
+    void Read(BoardChip device, Dictionary<string, double> readings)
+    {
+        bool superIo = device.SuperIo;
         if (superIo) chips++;
-        string id = device.Identifier.ToString().ToLowerInvariant();
+        string id = device.Identifier;
         var match = Regex.Match(id, @"\A/lpc/([a-z0-9]{1,24})/([0-9]{1,4})\z");
         string chip = superIo ? match.Groups[1].Value : "ec";
         string instance = superIo ? match.Groups[2].Value : "0";
         var profile = instance == "0" ? catalog.Find(board.Manufacturer, board.Model, chip) : null;
         Report.Chip(device.Name, id, profile, superIo);
-        device.Update();
         if (superIo && !match.Success)
         {
             Report.Note("Unrecognized hardware identifier.");
@@ -91,7 +100,7 @@ sealed class BoardScan(BoardIdentity board, ProfileCatalog catalog)
         else if (superIo) ready++;
     }
 
-    string? Voltage(ISensor sensor, string input, double value, string? label, BoardProfile? profile, string source)
+    string? Voltage(BoardInput sensor, string input, double value, string? label, BoardProfile? profile, string source)
     {
         string? named = RailKey(sensor.Name);
         string? mapped = label == null ? null : RailKey(label);
@@ -106,13 +115,13 @@ sealed class BoardScan(BoardIdentity board, ProfileCatalog catalog)
         if (!raw || mapped == null || profile == null || !profile.Dividers.TryGetValue(input, out double gain))
             return null;
         // LHM may itself attach divider parameters even to a generic input.
-        if (sensor.Parameters is { Count: > 0 } parameters && parameters[0].Value != 0)
+        if (sensor.Scaled)
             return "already scaled by library";
         rails.Add(new(mapped, origin, value * gain, true));
         return $"{mapped} (x{gain:G6})";
     }
 
-    internal void Finish(Dictionary<string, double> readings)
+    void Finish(Dictionary<string, double> readings)
     {
         // Prefer LHM's scaled channel across all chips, regardless of enumeration order.
         foreach (var group in rails.GroupBy(r => r.Key))

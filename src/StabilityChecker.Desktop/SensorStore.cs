@@ -40,6 +40,7 @@ sealed record ChartPreferences(string[]? Channels = null, bool Candles = false,
 sealed record Settings(bool Light = false, string Accent = "#FF983F", bool CloseToTray = true,
     string? Database = null, ChartPreferences? Chart = null, LimitPlan? SavedLimits = null)
 {
+    public bool SensorOfferSeen { get; init; }
     // 1.0.13 stored the pair as a startup action. Import only the target values.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LimitPlan? StartupLimits { get; init; }

@@ -8,18 +8,26 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.ServiceProcess;
 
-static class ServiceSetup
+sealed class ServiceSetup
 {
-    const string Name = "StabilityCheckerPower";
-    const string Folder = "StabilityChecker.PowerService";
-    const string Exe = Folder + ".exe";
-    const string Key = @"SYSTEM\CurrentControlSet\Services\" + Name;
+    internal static readonly ServiceSetup Power = new ServiceSetup(false);
+    internal static readonly ServiceSetup Sensors = new ServiceSetup(true);
+    const string Payload = "StabilityChecker.PowerService";
+    const string Exe = Payload + ".exe";
+    readonly bool sensors;
+    readonly string Name, Folder, Key;
+
+    ServiceSetup(bool sensorService)
+    {
+        sensors = sensorService;
+        Name = sensors ? "StabilityCheckerSensors" : "StabilityCheckerPower";
+        Folder = sensors ? "StabilityChecker.SensorService" : Payload;
+        Key = @"SYSTEM\CurrentControlSet\Services\" + Name;
+    }
 
     internal static bool Supported()
     {
-        return string.Equals((Registry.GetValue(
-            @"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString", "") as string ?? "").Trim(),
-            "Intel(R) Core(TM) i7-14700K", StringComparison.Ordinal);
+        return StabilityChecker.Desktop.CpuRange.Current.Supported;
     }
 
     internal static bool HasDriver()
@@ -29,24 +37,24 @@ static class ServiceSetup
         catch (InvalidOperationException) { return false; }
     }
 
-    internal static bool Installed()
+    internal bool Installed()
     {
         using (var key = Registry.LocalMachine.OpenSubKey(Key)) return key != null;
     }
 
     // The only input to an elevated installation is the original account SID.
     // Always install our embedded files in the fixed machine directory.
-    internal static void Install(string sid)
+    internal void Install(string sid)
     {
         var user = WindowsIdentity.GetCurrent();
         if (!new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator) ||
             user.User.Value != sid || !user.User.IsAccountSid())
             throw new UnauthorizedAccessException("Approve setup as the same Windows administrator account.");
-        if (!Supported() || !HasDriver()) throw new InvalidOperationException("This service requires a supported CPU and a running PawnIO driver.");
+        if ((!sensors && !Supported()) || !HasDriver()) throw new InvalidOperationException("Check service compatibility and the PawnIO driver.");
         VerifyArchive();
         var root = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         string dest = Path.Combine(root, Folder);
-        string image = "\"" + Path.Combine(dest, Exe) + "\" " + sid;
+        string image = "\"" + Path.Combine(dest, Exe) + "\" " + sid + (sensors ? " --sensors" : "");
         bool existing = Installed();
         if (existing != Directory.Exists(dest) || (existing && IsLink(dest)))
             throw new InvalidOperationException("Unexpected service installation directory. No files replaced.");
@@ -55,7 +63,7 @@ static class ServiceSetup
             Validate(image);
             string path = Path.Combine(dest, Exe);
             if (IsLink(path) || new Version(FileVersionInfo.GetVersionInfo(path).FileVersion) > new Version(Build.FileVersion))
-                throw new InvalidOperationException("Cannot replace a newer or unrecognized power service.");
+                throw new InvalidOperationException("Cannot replace a newer or unrecognized service.");
         }
 
         string stage = Path.Combine(root, Folder + ".new-" + Guid.NewGuid().ToString("N"));
@@ -86,11 +94,14 @@ static class ServiceSetup
             replaced = true;
             if (!existing)
             {
+                string display = sensors ? "Stability Checker Sensors" : "Stability Checker Power";
+                string description = sensors ? "Read-only hardware telemetry for the installing account while Stability Checker is open."
+                    : "Local CPU power limits for the installing account. Startup limits are opt-in.";
                 Sc("create " + Name + " binPath= \"" + image.Replace("\"", "\\\"") +
-                    "\" start= demand depend= PawnIO DisplayName= \"Stability Checker Power\"");
+                    "\" start= demand depend= PawnIO DisplayName= \"" + display + "\"");
                 created = true;
                 Sc("privs " + Name + " SeChangeNotifyPrivilege");
-                Sc("description " + Name + " \"Local CPU power limits for the installing account. Startup limits are opt-in.\"");
+                Sc("description " + Name + " \"" + description + "\"");
             }
             Validate(image);
             if (!existing || restart) Start();
@@ -124,7 +135,7 @@ static class ServiceSetup
 
     static bool IsLink(string path) { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
 
-    static void Validate(string image)
+    void Validate(string image)
     {
         using (var key = Registry.LocalMachine.OpenSubKey(Key))
         {
@@ -170,10 +181,10 @@ static class ServiceSetup
                 service.Status != ServiceControllerStatus.StartPending) return;
             System.Threading.Thread.Sleep(100);
         }
-        throw new IOException("Windows has not finished starting or stopping the power service.");
+        throw new IOException("Windows has not finished starting or stopping the service.");
     }
 
-    static void Stop()
+    void Stop()
     {
         using (var svc = new ServiceController(Name))
         {
@@ -183,7 +194,7 @@ static class ServiceSetup
             svc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(20));
         }
     }
-    static void Start()
+    void Start()
     {
         using (var svc = new ServiceController(Name))
         {
@@ -216,7 +227,7 @@ static class ServiceSetup
                     input.CopyTo(output);
             }
         }
-        foreach (var name in new[] { Exe, Folder + ".dll", Folder + ".runtimeconfig.json", Folder + ".deps.json",
+        foreach (var name in new[] { Exe, Payload + ".dll", Payload + ".runtimeconfig.json", Payload + ".deps.json", "LibreHardwareMonitorLib.dll",
             "hostfxr.dll", "coreclr.dll", "System.ServiceProcess.ServiceController.dll", "PawnIO.Modules.LICENSE" })
             if (!names.Contains(name)) throw new InvalidDataException("Incomplete service package.");
     }

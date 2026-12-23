@@ -1,7 +1,7 @@
 #requires -Version 7.0
 [CmdletBinding()]
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$')][string]$Version = '1.0.22',
+    [ValidatePattern('^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$')][string]$Version = '1.0.23',
 
     [switch]$Offline
 )
@@ -99,6 +99,7 @@ try {
             break
         }
     }
+    Copy-Item -LiteralPath (Join-Path $root 'docs/ThirdParty.md') -Destination (Join-Path $serviceOut 'ThirdParty.txt')
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $serviceOut 'StabilityChecker-LICENSE.txt')
     & (Join-Path $PSScriptRoot 'Build-Setup.ps1') -Version $Version -Stage $stage -ServiceFolder $serviceOut
     [void][IO.Directory]::CreateDirectory($releases)

@@ -16,7 +16,8 @@ sealed partial class Dashboard : Window
     readonly Prefs initialPrefs;
     SensorStore store;
     string? customFile;
-    bool fetching, disposed;
+    bool fetching, disposed, sensorOfferSeen;
+    bool readerActive;
     string problem = "";
     string Status => data.Prior ? (data.Count == 0 ? "No recording" : "Saved session") : paused ? "View paused" : problem != "" ? "Disconnected" :
         current.Count == 0 ? "Connecting" : !Fresh ? "Stale" : MissingBoard ? "Partial data" : "Live";
@@ -37,6 +38,7 @@ sealed partial class Dashboard : Window
         store = source; data = current; renderOnly = render;
         recordings = new(previous, current);
         initialPrefs = prefs;
+        sensorOfferSeen = prefs.SensorOfferSeen;
         if (!render && prefs.SavedLimits is { Valid: true } saved) savedTargets = saved;
         var initialChart = renderOnly ? ChartPreferences.FirstRun : prefs.Chart ?? ChartPreferences.FirstRun;
         (candleMode, preferredBody, minutes) = initialChart.Restore(selection);
@@ -123,9 +125,18 @@ sealed partial class Dashboard : Window
         if (disposed) return;
         if (notice != "" && DateTime.UtcNow >= noticeUntil) notice = "";
         if (pinned.HasValue && pinned.Value < data.First) pinned = data.Count == 0 ? null : data.First;
-        if (oldRevision != data.ChannelRevision || (page == View.Overview && fanCard != data.FanCard) || oldStatus != Status || oldSession != data || oldSessionCount != recordings.History.Count() ||
+        if (!sensorOfferSeen && IsVisible && panel == "" && !store.External && !Advanced.Active &&
+            !SensorConnection.Installed && !setupRunning && !paused && !data.Prior && current.Count > 0)
+        {
+            sensorOfferSeen = true;
+            panel = "sensors";
+            Remember();
+            Rebuild();
+        }
+        else if (readerActive != Advanced.Active || oldRevision != data.ChannelRevision || (page == View.Overview && fanCard != data.FanCard) || oldStatus != Status || oldSession != data || oldSessionCount != recordings.History.Count() ||
             (first && current.Count > 0)) Rebuild();
         else foreach (var update in updates) update();
+        readerActive = Advanced.Active;
         SetTray();
     }
     bool Remember()
@@ -134,6 +145,7 @@ sealed partial class Dashboard : Window
         var prefs = initialPrefs with
         {
             Light = Light, Accent = Accent, CloseToTray = closeToTray, Database = customFile,
+            SensorOfferSeen = sensorOfferSeen,
             SavedLimits = savedTargets,
             Chart = ChartPreferences.Capture(selection, candleMode.HasValue, preferredBody, minutes)
         };
@@ -277,6 +289,13 @@ sealed partial class Dashboard : Window
         var min = Tap(Box(H(7, UI.Icon("down", 14), Text("Hide to tray", 12, Sub, 500)), radius: 5, pad: new(7, 5)), HideToTray, "Hide this window and keep Stability Checker in the notification area");
         if (pending != null)
             return Col("Auto,*,Auto", status, Tap(Box(Text("Update available", 12, Ink, 600), radius: 5, pad: new(8, 4)).Middle(), () => Toggle("settings")), H(8, tr, Rule(true), min)).Pad(18);
+        if (!store.External && !Advanced.Active && !renderOnly && !data.Prior && problem == "")
+        {
+            string access = SensorConnection.Installed ? "Sensor service · check access" :
+                Advanced.DriverVersion == null ? "Set up sensors" : "Enable sensors";
+            return Col("Auto,*,Auto", status, Tap(Box(Text(access, 12, Ink, 600), radius: 5, pad: new(8, 4)).Middle(),
+                () => Toggle("settings")), H(8, tr, Rule(true), min)).Pad(18);
+        }
         return Col("Auto,*,Auto", status, notes, H(8, tr, Rule(true), min)).Pad(18);
     }
     Control Overview()
@@ -441,8 +460,11 @@ sealed partial class Dashboard : Window
     }
     Control Table()
     {
+        bool hasBattery = data.Table(3).Length > 0;
+        if (!hasBattery && group == 3) group = 2;
+        string[] tabs = hasBattery ? ["Voltages", "Cooling", "Processors", "Battery"] : ["Voltages", "Cooling", "Processors"];
         var top = Col("*,Auto", H(9, UI.Icon("table", 18, Ink), Text("Sensor readings", 16, Fg, 600), Rule(true).Pad(4), Text("Ctrl + click to compare", 12, Sub)),
-            Segments(["Voltages", "Cooling", "Processors"], group, i => { group = i; Rebuild(); })).Pad(16);
+            Segments(tabs, group, i => { group = i; Rebuild(); })).Pad(16);
         const string cols = "2.1*,1.6*,1*,1*,2.05*,2.05*";
         Control header = Col(cols, Text("Sensor", 12, Sub), Text("Last 60 min", 12, Sub), Changing(() => pinned.HasValue ? "Selected" : data.Prior ? "Last" : "Current", 12, Sub).Right(),
             Text("Average", 12, Sub).Right(), ExtremeHeader(true, true), ExtremeHeader(false, true)).Pad(18);
@@ -453,6 +475,7 @@ sealed partial class Dashboard : Window
             var spark = new TracePlot(data, s, spark: true) { Height = 22, MaxWidth = 166, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center };
             Update(spark.InvalidateVisual);
             var label = H(8, Dot(color, 7), Text(m.Name, 13, Fg, 500));
+            if (s.IsBattery && m.Unit == "W") label.Tip("Positive power charges the battery. Negative power discharges it.");
             if (s.Estimated) label.Children.Add(Box(Text("EST", 9.5, Sub, 600), Hover, 4, Line, new(5, 1)).Tip("Estimated from a board sensor. Not a calibrated PSU measurement."));
             var cells = Col(cols, label, spark, Changing(() => m.Format(data.Get(s, CursorSlot)), 13, Fg, 600).Right(),
                 Changing(() => m.Format(data.Window(s).Stats.Mean), 13, Sub).Right(),

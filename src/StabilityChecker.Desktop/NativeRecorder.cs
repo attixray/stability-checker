@@ -13,8 +13,10 @@ sealed class NativeRecorder : IDisposable
     readonly SqliteConnection db;
     readonly long boot;
     readonly RecordingBudget budget;
-    readonly Computer computer = new() { IsGpuEnabled = true };
+    readonly Computer computer = new() { IsCpuEnabled = true, IsGpuEnabled = true };
     readonly SystemMeters meters = new();
+    readonly BatteryMonitor battery = new();
+    readonly SensorConnection connection = new();
     bool hardware;
     public NativeRecorder(string path)
     {
@@ -36,55 +38,58 @@ sealed class NativeRecorder : IDisposable
         catch { Dispose(); throw; }
     }
 
-    internal static void Collect(IEnumerable<IHardware> devices, Dictionary<string, double> readings, BoardScan? scan = null)
+    void ReadGraphics(Dictionary<string, double> readings)
     {
-        foreach (var device in devices) Visit(device);
-        scan?.Finish(readings);
-
-        void Visit(IHardware device)
+        var devices = new List<string>();
+        foreach (var device in computer.Hardware)
         {
+            if (device.HardwareType is not (HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel))
+                continue;
             try
             {
-                if (device.HardwareType is HardwareType.SuperIO or HardwareType.EmbeddedController)
-                    scan?.Read(device, readings);
-                else
-                    CollectDevice(device, readings);
+                device.Update();
+                CollectGpu(device.Sensors, readings);
+                bool hasTemp = device.Sensors.Any(s => s.SensorType == SensorType.Temperature && s.Index == 0 &&
+                    s.Value is float t && float.IsFinite(t));
+                devices.Add(SensorFrame.Label(device.Name) + (hasTemp ? " (temperature available)" : " (no temperature from driver)"));
             }
-            catch (Exception ex) { scan?.Report.Failed(device.HardwareType, ex); }
-            try
-            {
-                foreach (var child in device.SubHardware) Visit(child);
-            }
-            catch (Exception ex) { scan?.Report.Failed(device.HardwareType, ex); }
+            catch (Exception ex) { devices.Add("GPU read failed: " + ex.GetType().Name); }
         }
+        Advanced.Graphics = devices.Count == 0 ? "No GPU detected by the library." : string.Join(", ", devices);
     }
 
-    static void CollectDevice(IHardware hw, Dictionary<string, double> readings)
+    internal static void CollectGpu(IEnumerable<ISensor> sensors, Dictionary<string, double> readings)
     {
-        hw.Update();
-        bool gpu = hw.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel;
-        foreach (var sensor in hw.Sensors)
+        double? fallbackPower = null;
+        foreach (var sensor in sensors)
         {
             if (sensor.Value is not float value || !float.IsFinite(value)) continue;
-            Signal? signal = (hw.HardwareType, sensor.SensorType) switch
+            switch (sensor.SensorType)
             {
-                (HardwareType.Cpu, SensorType.Temperature) when sensor.Name == "CPU Package" || sensor.Name.Contains("Tctl") => Signal.Heat,
-                (HardwareType.Cpu, SensorType.Power) when sensor.Name == "CPU Package" => Signal.Power,
-                (HardwareType.Cpu, SensorType.Load) when sensor.Name == "CPU Total" => Signal.Load,
-                (HardwareType.Cpu, SensorType.Voltage) when sensor.Index == 0 => Signal.CoreV,
-                (_, SensorType.Temperature) when gpu && sensor.Index == 0 => Signal.Gpu,
-                (_, SensorType.Fan) when gpu && sensor.Index == 0 => Signal.GpuFan,
-                _ => null
-            };
-            if (signal != null) readings.TryAdd(signal.Key, value);
+                case SensorType.Temperature when sensor.Index == 0: readings.TryAdd(Signal.Gpu.Key, value); break;
+                case SensorType.Fan when sensor.Index == 0: readings.TryAdd(Signal.GpuFan.Key, value); break;
+                case SensorType.Power when sensor.Name is "GPU Package" or "GPU Total":
+                    readings.TryAdd(Signal.GpuPower.Key, value);
+                    break;
+                case SensorType.Power when sensor.Name is "GPU Power" or "GPU Board Power":
+                    fallbackPower ??= value;
+                    break;
+            }
         }
+        if (fallbackPower.HasValue) readings.TryAdd(Signal.GpuPower.Key, fallbackPower.Value);
     }
 
     public void Tick()
     {
         Dictionary<string, double> d = [];
         meters.Read(d);
-        if (hardware) Collect(computer.Hardware, d);
+        if (hardware)
+        {
+            try { battery.Read(computer, d); }
+            catch (Exception) { /* Keep recording if the battery driver is unavailable. */ }
+            ReadGraphics(d);
+        }
+        connection.Read(d);
         Advanced.Read(d);
         var now = DateTimeOffset.Now;
         string json = JsonSerializer.Serialize(d);
@@ -109,6 +114,7 @@ sealed class NativeRecorder : IDisposable
     }
     public void Dispose()
     {
+        connection.Dispose();
         db.Dispose(); meters.Dispose();
         if (hardware) try { computer.Close(); } catch { }
     }

@@ -6,7 +6,8 @@ using System.Text.Json;
 
 namespace StabilityChecker.Desktop;
 
-sealed record ProfileVersion(int Version, string Source, string Intel, string Amd, AdditionalProfile[]? Additional);
+sealed record ProfileVersion(int Version, string Source, string Intel, string Amd, AdditionalProfile[]? Additional,
+    AdditionalProfile[]? Community = null);
 
 // Both catalogues belong to one revision. Cache them together so interruption
 // or a failed verification cannot leave the reader with a mixed pair.
@@ -23,7 +24,8 @@ sealed record ProfileFiles(ProfileVersion Manifest, byte[] Intel, byte[] Amd)
             Convert.ToHexString(SHA256.HashData(Intel)) != Manifest.Intel ||
             Convert.ToHexString(SHA256.HashData(Amd)) != Manifest.Amd)
             throw new InvalidDataException("Profile verification failed.");
-        var catalog = new ProfileCatalog(Manifest.Version, Manifest.Additional, Encoding.UTF8.GetString(Intel), Encoding.UTF8.GetString(Amd));
+        var catalog = new ProfileCatalog(Manifest.Version, [.. Manifest.Additional ?? [], .. Manifest.Community ?? []],
+            Encoding.UTF8.GetString(Intel), Encoding.UTF8.GetString(Amd));
         if (catalog.ModelCount == 0) throw new InvalidDataException("Empty sensor database.");
         return catalog;
     }

@@ -1,4 +1,5 @@
 using System.IO.Pipes;
+using System.Text.Json;
 using Microsoft.Win32;
 using System.Diagnostics;
 using System.Security.AccessControl;
@@ -12,19 +13,21 @@ sealed class PowerService : ServiceBase
     readonly SecurityIdentifier account;
     NamedPipeServerStream? listener;
     Task? loop;
+    readonly bool sensors;
 
     static void Main(string[] args)
     {
-        if (args.Length != 1 || !WindowsIdentity.GetCurrent().IsSystem) return;
+        if (!WindowsIdentity.GetCurrent().IsSystem || args is not ([_] or [_, "--sensors"])) return;
         var sid = new SecurityIdentifier(args[0]);
         if (!sid.IsAccountSid()) return;
-        using var service = new PowerService(sid);
+        using var service = new PowerService(sid, args.Length == 2);
         Run(service);
     }
 
-    PowerService(SecurityIdentifier sid)
+    PowerService(SecurityIdentifier sid, bool sensors)
     {
-        ServiceName = "StabilityCheckerPower";
+        this.sensors = sensors;
+        ServiceName = sensors ? "StabilityCheckerSensors" : "StabilityCheckerPower";
         account = sid;
     }
 
@@ -39,7 +42,14 @@ sealed class PowerService : ServiceBase
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
             PipeAccessRights.FullControl, AccessControlType.Deny));
         security.AddAccessRule(new PipeAccessRule(system, PipeAccessRights.FullControl, AccessControlType.Allow));
-        security.AddAccessRule(new PipeAccessRule(account, PipeAccessRights.ReadWrite, AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(account, sensors ? PipeAccessRights.Read : PipeAccessRights.ReadWrite, AccessControlType.Allow));
+        if (sensors)
+        {
+            listener = NamedPipeServerStreamAcl.Create(SensorFrame.Pipe, PipeDirection.Out, 1, PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 0, SensorFrame.MaximumSize, security);
+            loop = StreamSensors(listener, stop.Token);
+            return;
+        }
         listener = NamedPipeServerStreamAcl.Create(LimitRequest.Pipe, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 512, 512, security);
         // Apply exactly once per service start, before accepting requests.
@@ -58,6 +68,36 @@ sealed class PowerService : ServiceBase
         loop = ServeAsync(listener, stop.Token);
     }
 
+    static async Task StreamSensors(NamedPipeServerStream pipe, CancellationToken stopping)
+    {
+        while (!stopping.IsCancellationRequested)
+        {
+            await pipe.WaitForConnectionAsync(stopping);
+            try
+            {
+                using var source = new SensorSource();
+                source.Start();
+                while (!stopping.IsCancellationRequested)
+                {
+                    long start = Environment.TickCount64;
+                    byte[] data = JsonSerializer.SerializeToUtf8Bytes(source.Read());
+                    if (data.Length > SensorFrame.MaximumSize) throw new InvalidDataException();
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(4));
+                    await pipe.WriteAsync(BitConverter.GetBytes(data.Length), timeout.Token);
+                    await pipe.WriteAsync(data, timeout.Token);
+                    await Task.Delay((int)Math.Max(100, 1000 - (Environment.TickCount64 - start)), stopping);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or OperationCanceledException) { }
+            catch (Exception ex) { LogStart("Sensor reader failed: " + ex.GetType().Name, false); }
+            finally
+            {
+                try { pipe.Disconnect(); } catch (IOException) { }
+            }
+        }
+    }
+
     static void LogStart(string message, bool ok)
     {
         try
@@ -71,6 +111,7 @@ sealed class PowerService : ServiceBase
     static LimitReply Handle(LimitRequest request)
     {
         if (!request.Valid) return new(-4);
+        if (request.Action == LimitAction.EnableBoot && !CpuRange.Current.Allows(request.PL1, request.PL2)) return new(-4);
         if (request.Action is LimitAction.Read or LimitAction.Apply) return PowerHardware.Execute(request);
         if (request.Action == LimitAction.Restore)
         {
