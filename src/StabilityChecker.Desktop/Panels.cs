@@ -66,12 +66,12 @@ sealed partial class Dashboard
         if (tray == null || pauseItem == null) return;
         var img = paused || !Fresh || MissingBoard || problem != "" ? pausedIcon : runningIcon;
         if (!ReferenceEquals(tray.Icon, img)) tray.Icon = img;
-        var heat = Samples.Definitions[Signal.Heat].Format(current.Get(Signal.Heat, current.Now));
-        var power = Samples.Definitions[Signal.Power].Format(current.Get(Signal.Power, current.Now));
-        var minHeat = Samples.Definitions[Signal.Heat].Format(current.Window(Signal.Heat).Stats.Min);
-        var minPower = Samples.Definitions[Signal.Power].Format(current.Window(Signal.Power).Stats.Min);
-        var maxHeat = Samples.Definitions[Signal.Heat].Format(current.Window(Signal.Heat).Stats.Max);
-        var maxPower = Samples.Definitions[Signal.Power].Format(current.Window(Signal.Power).Stats.Max);
+        var heat = Signal.Heat.Metric.Format(current.Get(Signal.Heat, current.Now));
+        var power = Signal.Power.Metric.Format(current.Get(Signal.Power, current.Now));
+        var minHeat = Signal.Heat.Metric.Format(current.Window(Signal.Heat).Stats.Min);
+        var minPower = Signal.Power.Metric.Format(current.Window(Signal.Power).Stats.Min);
+        var maxHeat = Signal.Heat.Metric.Format(current.Window(Signal.Heat).Stats.Max);
+        var maxPower = Signal.Power.Metric.Format(current.Window(Signal.Power).Stats.Max);
         string update = pending == null ? "" : " · Update available";
         tray.ToolTipText = $"Stability Checker{update}\n{CurrentStatus()} · CPU {heat} · {power}\nMin (1 h) {minHeat} · {minPower}\nMax (1 h) {maxHeat} · {maxPower}";
         pauseItem.Header = paused ? "Resume view" : "Pause view";
@@ -115,7 +115,7 @@ sealed partial class Dashboard
         var header = Col("*,Auto", H(10, Mark(24), Text("Stability Checker", 15, Fg, 600)), TinyClose());
         Control StatCell(Signal s)
         {
-            var m = Samples.Definitions[s];
+            var m = s.Metric;
             return V(3, Text(s == Signal.Heat ? "CPU temp" : "CPU power", 12, Sub), Changing(() => m.Format(current.Get(s, current.Now)), 22, Fg, 600),
                 H(5, Dot(MinColor, 7), Changing(() => "Min " + m.Format(current.Window(s).Stats.Min), 12, Fg, 500)),
                 H(5, Dot(MaxColor, 7), Changing(() => "Max " + m.Format(current.Window(s).Stats.Max), 12, Fg, 500)));
@@ -135,6 +135,7 @@ sealed partial class Dashboard
     bool setupRunning;
     UpdateManager? updater;
     UpdateInfo? pending;
+    ProfileVersion? profileUpdate;
     async Task SwitchSource(bool auto)
     {
         if (renderOnly || fetching) { info = "Refresh in progress. Try again."; Rebuild(); return; }
@@ -206,6 +207,14 @@ sealed partial class Dashboard
                 updater.ApplyUpdatesAndRestart(pending!.TargetFullRelease);
                 return;
             }
+            if (profileUpdate != null)
+            {
+                info = "Downloading sensor profiles…"; Rebuild();
+                await ProfileFiles.DownloadAsync(profileUpdate);
+                profileUpdate = null;
+                info = "Sensor profiles updated. Restart the app to use them.";
+                return;
+            }
             info = "Checking GitHub Releases…"; Rebuild();
             updater = new UpdateManager(new GithubSource(ReleasesRepo, null, false));
             if (!updater.IsInstalled)
@@ -215,12 +224,17 @@ sealed partial class Dashboard
             }
             pending = await updater.CheckForUpdatesAsync();
             if (pending != null) info = $"Version {pending.TargetFullRelease.Version} available. Apply and restart?";
-            else info = "You are up to date.";
+            else
+            {
+                profileUpdate = await ProfileFiles.CheckAsync();
+                info = profileUpdate == null ? "You are up to date." : "A sensor profile update is available.";
+            }
         }
         catch
         {
             info = "Update failed. Check your connection and try again.";
             pending = null;
+            profileUpdate = null;
         }
         finally
         {
@@ -291,6 +305,23 @@ sealed partial class Dashboard
             H(8, size, Text("MB", 13, Fg), button)).Pad(20, 9);
     }
 
+    async Task CopySensorReport()
+    {
+        if (renderOnly || store.External) return;
+        var report = Advanced.ReadReport();
+        if (report != null && Clipboard is { } clipboard)
+        {
+            try
+            {
+                await clipboard.SetTextAsync(report);
+                info = "Sensor report copied.";
+            }
+            catch (Exception) { info = "Could not copy the report."; }
+        }
+        else info = "No fresh report yet. Wait for the sensor reader and try again.";
+        if (!disposed) Rebuild();
+    }
+
     Border Settings()
     {
         Control option(string name, string help, Control editor) =>
@@ -308,7 +339,9 @@ sealed partial class Dashboard
         var source = H(6, UI.Button("history", "Auto", async () => await SwitchSource(true)), UI.Button("table", "Choose file", async () => await SwitchSource(false)));
         string? driver = Advanced.DriverVersion;
         Control driverAction = driver != null && (store.External || Advanced.Active)
-            ? H(7, UI.Icon("check", 16, Good), Text(store.External ? "External reader" : "Reader running", 12.5, Good, 600))
+            ? store.External
+                ? H(7, UI.Icon("check", 16, Good), Text("External reader", 12.5, Good, 600))
+                : UI.Button("info", "Copy sensor report", async () => await CopySensorReport())
             : UI.Button("cpu", driver == null ? "Install PawnIO" : "Enable sensors", async () => await EnableSensors());
         var content = V(0, header, Rule(),
             option("Appearance", "Choose a theme for the dashboard.", themes),
@@ -326,11 +359,14 @@ sealed partial class Dashboard
             Rule().Pad(20, 4), StorageOption(),
             Rule().Pad(20), option(driver == null ? "PawnIO driver" : "PawnIO " + driver,
                 driver == null ? "Downloads the signed installer from GitHub." :
-                store.External ? "The background recorder owns sensor permissions." : "Read CPU and board sensors for this session.", driverAction),
+                store.External ? "The background recorder owns sensor permissions." :
+                Advanced.Active ? "Sensor reader running. Copy the detected board inputs." :
+                "Read CPU and board sensors for this session.", driverAction),
             Rule().Pad(20), option("CPU power limits", "Adjust PL1 and PL2 using the local power service.",
                 powerButton = UI.Button("bolt", "Power limits", OpenLimits)),
             Rule().Pad(20), option("Updates", "Checks GitHub only when you request it.",
-                UI.Button("history", checking ? (pending == null ? "Checking…" : "Downloading…") : pending == null ? "Check for updates" : "Apply & restart", async () => await CheckUpdates())),
+                UI.Button("history", checking ? (pending == null && profileUpdate == null ? "Checking…" : "Downloading…") :
+                    profileUpdate != null ? "Update profiles" : pending == null ? "Check for updates" : "Apply & restart", async () => await CheckUpdates())),
             Rule(), Col("*,Auto", Text(info == "" ? "All readings and preferences stay on this PC." : info, 12, Sub), UI.Button("check", "Done", () => { info = ""; Toggle("settings"); }, true)).Pad(20, 12));
         var dialog = WindowFrame(content, Card); dialog.Width = 610; return dialog;
     }

@@ -44,7 +44,7 @@ sealed partial class Dashboard
 
     Control SensorTarget(Border box, Signal signal, string? hover = null)
     {
-        string hint = Samples.Definitions[signal].Name + " · Click to show alone · Ctrl+click to add or remove";
+        string hint = signal.Metric.Name + " · Click to show alone · Ctrl+click to add or remove";
         return Tap(box, () => SelectMetric(signal), hint, hover, () => ToggleSeries(signal));
     }
 
@@ -65,9 +65,9 @@ sealed partial class Dashboard
         var values = new List<TextBlock>();
         foreach (var signal in readings)
         {
-            var meta = Samples.Definitions[signal];
+            var meta = signal.Metric;
             var color = Tone(meta.Color);
-            var name = Text(meta.Name + (Samples.Estimated(signal) ? " · EST" : ""), 12.5, Fg, 500);
+            var name = Text(meta.Name + (signal.Estimated ? " · EST" : ""), 12.5, Fg, 500);
             var value = Text("", 13, color, 600);
             values.Add(value);
             var remove = Tap(Box(UI.Icon("close", 12, Sub).Middle(), radius: 4), () => ToggleSeries(signal),
@@ -86,7 +86,7 @@ sealed partial class Dashboard
             int slot = plot.HoverSlot ?? CursorSlot;
             time.Text = data.Time(slot);
             for (int i = 0; i < readings.Length; i++)
-                values[i].Text = Samples.Definitions[readings[i]].Format(data.Get(readings[i], slot));
+                values[i].Text = readings[i].Metric.Format(data.Get(readings[i], slot));
         }
         plot.HoverChanged = ReadValues;
         Update(() => { plot.InvalidateVisual(); ReadValues(); });
@@ -181,7 +181,7 @@ sealed class ComparisonPlot : Control
                 var stats = data.ChartStats(channel, minutes, pin());
                 if (stats.Count == 0) continue;
                 any = true;
-                var meta = Samples.Definitions[channel];
+                var meta = channel.Metric;
                 double low = Math.Min(stats.Min, meta.Low), high = Math.Max(stats.Max, meta.High);
                 double Y(double value) => bottom - (value - low) / (high - low) * (bottom - top);
                 var bar = CandleDrawing.Draw(dc, data, channel, first, end, minutes, mode, X, Y, slot, true);
@@ -199,7 +199,7 @@ sealed class ComparisonPlot : Control
         int chunk = Math.Max(1, (int)Math.Ceiling(count / width * 1.5));
         foreach (var signal in channels)
         {
-            var meta = Samples.Definitions[signal];
+            var meta = signal.Metric;
             var color = Tone(meta.Color);
             var series = data.Series(signal, start, count);
             var stats = Samples.Summary(series);

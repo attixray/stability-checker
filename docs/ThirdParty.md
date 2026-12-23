@@ -2,6 +2,10 @@
 
 The [MIT license](../LICENSE) covers Stability Checker. Third-party components retain their own licenses. The installation includes a package inventory in `Components.txt` and upstream notices in `licenses`.
 
+The [Gigabyte sensor catalogs](https://github.com/frankcrawford/it87/tree/7acfdb0d52c99bb619fbf81def54d3efd5269eba/Sensors%20configs/Gigabyte/configs) from frankcrawford/it87 are distributed as separate, unmodified configuration files under GPL-2.0. The installed `Profiles` directory includes both source files and their `COPYING` license. Stability Checker reads the files as data. It uses only channel labels and constant voltage dividers.
+
+The additional hardware mappings use published board information from the lm-sensors community, including Victor Serverov's [ASUS P8H77-I](https://github.com/lm-sensors/lm-sensors/blob/cb9a02a34035bfac3029cc1f4d981d099586a2cf/configs/Asus/P8H77-I.conf) and Leandro Nini's [Biostar A960D+V2](https://github.com/lm-sensors/lm-sensors/blob/cb9a02a34035bfac3029cc1f4d981d099586a2cf/configs/Biostar/A960D%2BV2.conf).
+
 The application uses .NET 10, Avalonia and its Fluent theme, SkiaSharp, Velopack, Microsoft.Data.Sqlite.Core and SQLitePCLRaw. Windows supplies the SQLite engine through `winsqlite3.dll`.
 
 The following libraries are distributed in unmodified form under the [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/). Their source code is available at the following links.

@@ -104,7 +104,27 @@ In **Min & Max**, select **5 min**, **15 min** or **60 min**. Blue dots mark the
 | Choose **Export CSV** | Save the session readings or export interval extrema and their timestamps from **Min & Max**. Timestamps include the UTC offset. |
 | Hover over the tray icon | Read the current CPU temperature and power alongside their one-hour minimums and maximums. Right-click for settings, pause and exit. |
 
-Values marked **EST** are estimates. On the Gigabyte B760 DS3H DDR4 with an IT8689E chip, unlabelled voltage channels use estimated divider ratios. One-second samples can miss brief voltage drops. These readings alone cannot identify the cause of a reboot.
+## Motherboard sensors
+
+The 1.0.22 source includes an offline database covering **761 distinct motherboard names**. The Intel and AMD Gigabyte catalogs list 504 and 255 names respectively. Additional profiles cover the ASUS P8H77-I and Biostar A960D+V2. These counts describe the catalog. Actual readings depend on the controller, board revision, firmware and driver access. The optional Intel power service is separate from sensor monitoring.
+
+- Open **Settings → Enable sensors** with the built-in recorder. **Cooling** lists fan speeds and temperatures across controllers. Each row identifies the chip and channel. A stopped fan can report 0 RPM. Missing samples appear as gaps.
+- **Voltages** shows named supply rails from LibreHardwareMonitor. When the manufacturer, board and chip match a profile, the recorder can also convert raw inputs using the documented voltage dividers. For example, the Gigabyte B660M DS3H DDR4 and B760 DS3H DDR4 profiles for IT8689E use the same three dividers. Where several configurations match, only shared mappings are used.
+- Values marked **EST** are estimates. One-second samples can miss brief voltage drops. A low reading alone cannot identify the cause of a reboot.
+- On other hardware, the recorder uses available LibreHardwareMonitor readings. Unidentified voltage inputs stay in the local diagnostic report.
+
+### Troubleshoot missing readings
+
+After enabling sensors, wait about ten seconds and select **Settings → Copy sensor report**. The report goes to the clipboard. It includes the board model, profile version, chip identifiers, channel labels, available values and mapping decisions. The reader retries incomplete Super I/O discovery up to three times.
+
+| Report entry | Meaning |
+| --- | --- |
+| `Super I/O chips detected: 0` | Check driver access and any LPC error shown in the report. A board profile needs a readable controller. |
+| `not exposed by library` | The profile lists a channel that LibreHardwareMonitor did not return. |
+| `unmapped` | The reader found a raw input without a matching conversion. |
+| `library only` | The recorder is using the library's channel information for this chip. |
+
+For a support request, include the board revision and a comparison with the firmware's hardware monitor if possible. Review the report before sharing. External recorders manage their own sensor access and conversions.
 
 <details>
 <summary>More screenshots</summary>
@@ -133,7 +153,7 @@ The limit applies to the main database file, rounded down to whole SQLite pages.
 
 If you already use a compatible background recorder, **Settings → Data source → Choose file** opens its SQLite database read-only. Choosing the built-in database switches back to local recording. **Auto** restores discovery. When the status bar shows **Background recorder**, that process manages recording and permissions. The compatible auto-discovered recorder also reads its size setting from a `.limit-mb` file alongside its database. Other external databases are read-only and manage retention independently.
 
-The app checks GitHub Releases only when you choose **Settings → Updates → Check for updates**. If a newer version is available, choose **Apply & restart** to download it and restart the app. Monitoring works offline. Update checks and the optional driver download require internet access.
+Choose **Settings → Updates → Check for updates** to check GitHub Releases manually. Choose **Apply & restart** for an application update. When the application is current, the same check looks for a newer [profile database](src/StabilityChecker.Desktop/Profiles/version.json). Choose **Update profiles** to download it, then restart the app and enable sensors again. The app verifies the catalog hashes before replacing the local copy. If the cache is damaged, the reader uses the bundled database. Monitoring works offline.
 
 ## Build from source
 
@@ -149,7 +169,7 @@ dotnet run --project src/StabilityChecker.Desktop -c Release --no-build
 To run the checks and build the Windows installer and update feed, use a fresh version number for each release. The packaging script compiles a small WPF setup wizard with the .NET Framework compiler included with Windows. The wizard embeds the Velopack desktop installer and the self-contained power service.
 
 ```powershell
-./scripts/Pack.ps1 -Version 1.0.20
+./scripts/Pack.ps1 -Version 1.0.22
 ```
 
 Publish the three files from `artifacts/releases/<version>/` together in the same GitHub release. Users only need the setup EXE. Velopack reads `releases.win.json` and downloads the matching full `.nupkg` for in-app updates.

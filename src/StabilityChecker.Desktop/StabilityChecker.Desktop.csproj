@@ -6,7 +6,7 @@
     <RootNamespace>StabilityChecker.Desktop</RootNamespace>
     <AssemblyName>StabilityChecker</AssemblyName>
     <Product>Stability Checker</Product>
-    <Version>1.0.20</Version>
+    <Version>1.0.22</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
@@ -21,6 +21,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.15" />
     <PackageReference Include="SQLitePCLRaw.bundle_winsqlite3" Version="2.1.11" />
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
+    <None Update="Profiles/*.conf;Profiles/COPYING;Profiles/version.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../docs/ThirdParty.md" Link="ThirdParty.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

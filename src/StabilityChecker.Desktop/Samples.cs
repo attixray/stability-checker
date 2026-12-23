@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text;
 namespace StabilityChecker.Desktop;
 
-enum Signal { Heat, Power, Gpu, Fan, CoreV, V12, V5, V33, Fan2, Board, GpuFan, Load }
 record Metric(string Name, string Unit, string Icon, string Color, double Low, double High, int Decimals = 0)
 {
     public string Number(double n) => double.IsNaN(n) ? "—" : n.ToString(Decimals == 0 ? "#,0" : "F" + Decimals, CultureInfo.InvariantCulture);
@@ -10,37 +9,50 @@ record Metric(string Name, string Unit, string Icon, string Color, double Low, d
 }
 record Incident(int Second, string Title, string Detail, string Icon, string Color, Signal Channel);
 record Stat(double Min, double Mean, double Max, int Count, int MinAge, int MaxAge);
-sealed record Reading(long Ms, DateTimeOffset Stamp, double[] Values, bool Placeholder = false, long BootId = -1);
+sealed record Reading(long Ms, DateTimeOffset Stamp, double[] Values, bool Placeholder = false, long BootId = -1,
+    Dictionary<Signal, double>? BoardValues = null)
+{
+    internal double Value(Signal signal) => signal.Index >= 0 ? Values[signal.Index]
+        : BoardValues?.GetValueOrDefault(signal, double.NaN) ?? double.NaN;
+}
+
 sealed class Samples(bool prior)
 {
     public readonly bool Prior = prior;
-    public static readonly Dictionary<Signal, Metric> Definitions = new()
-    {
-        [Signal.Heat] = new("CPU temperature", "°C", "cpu", "#FF983F", 20, 110),
-        [Signal.Power] = new("CPU power", "W", "bolt", "#22E6F2", 0, 300),
-        [Signal.Gpu] = new("GPU temperature", "°C", "gpu", "#FF50D5", 20, 90),
-        [Signal.Fan] = new("Fan 1", "RPM", "fan", "#64AEFF", 600, 1800),
-        [Signal.CoreV] = new("CPU core", "V", "cpu", "#FFD165", .6, 1.6, 3),
-        [Signal.V12] = new("+12 V", "V", "plug", "#B18AFF", 11.4, 12.6, 3),
-        [Signal.V5] = new("+5 V", "V", "plug", "#A1DA57", 4.7, 5.4, 3),
-        [Signal.V33] = new("+3.3 V", "V", "plug", "#DA91FA", 3.1, 3.55, 3),
-        [Signal.Fan2] = new("Fan 5", "RPM", "fan", "#818CFF", 600, 1800),
-        [Signal.Board] = new("Motherboard · sensor 3", "°C", "thermo", "#6BD77B", 20, 110),
-        [Signal.GpuFan] = new("GPU fan", "RPM", "fan", "#80D1FF", 1600, 2600),
-        [Signal.Load] = new("CPU usage", "%", "usage", "#BEC3CB", 0, 100)
-    };
-    public static readonly Signal[][] Tables = [
-        [Signal.CoreV, Signal.V12, Signal.V5, Signal.V33],
-        [Signal.Fan, Signal.Fan2, Signal.GpuFan, Signal.Board],
-        [Signal.Heat, Signal.Power, Signal.Load, Signal.Gpu]
-    ];
+    public static readonly string[] Keys = Signal.Fixed.Select(s => s.Key).ToArray();
     public static readonly Signal[] Cards = [Signal.Heat, Signal.Power, Signal.Load, Signal.Gpu, Signal.Fan];
-    public static bool Estimated(Signal s) => s is Signal.V12 or Signal.V5 or Signal.V33;
+    readonly Dictionary<Signal, int> boardCounts = [];
+    internal int ChannelRevision { get; private set; }
+    Signal[]? cooling;
+    static readonly StringComparer ChannelOrder = StringComparer.Create(CultureInfo.InvariantCulture, CompareOptions.NumericOrdering);
 
-    public static readonly string[] Keys = [
-        "CPU_Package_C","CPU_Package_W","GPU_C","MB_ITE_IT8689E_Fan_1_RPM","CPU_Core_V",
-        "Rail_12V_est_V","Rail_5V_est_V","Rail_3V3_est_V","MB_ITE_IT8689E_Fan_5_RPM",
-        "MB_ITE_IT8689E_Temperature_3_C","GPU_fan_RPM","CPU_load_pct"];
+    internal Signal[] Table(int group) => group switch
+    {
+        0 => [Signal.CoreV, Signal.V12, Signal.V5, Signal.V33],
+        1 => cooling ??= [.. boardCounts.Keys.OrderByDescending(s => s.IsFan)
+            .ThenBy(s => s.Key, ChannelOrder), Signal.GpuFan],
+        _ => [Signal.Heat, Signal.Power, Signal.Load, Signal.Gpu]
+    };
+
+    internal Signal FanCard => Table(1).FirstOrDefault(s => s.IsFan && Window(s).Stats.Count > 0, Signal.NoFan);
+
+    void TrackChannels(Reading row, int delta)
+    {
+        if (row.BoardValues == null) return;
+        foreach (var channel in row.BoardValues.Keys)
+        {
+            int before = boardCounts.GetValueOrDefault(channel);
+            int after = before + delta;
+            if (after > 0) boardCounts[channel] = after;
+            else boardCounts.Remove(channel);
+            if (before == 0 || after == 0)
+            {
+                cooling = null;
+                ChannelRevision++;
+            }
+        }
+    }
+
     static readonly double[] MissingValues = Enumerable.Repeat(double.NaN, Keys.Length).ToArray();
     readonly List<Reading> rows = [];
     readonly Dictionary<Signal, (double[] Series, Stat Stats)> cache = [];
@@ -54,7 +66,7 @@ sealed class Samples(bool prior)
     public string Time(int slot, bool seconds = true) => slot < First || slot > Now ? "—" :
         rows[slot - First].Stamp.ToString(seconds ? "HH:mm:ss" : "HH:mm", CultureInfo.InvariantCulture);
     internal long Millisecond(int slot) => rows[slot - First].Ms;
-    public double Get(Signal s, int slot) => slot < First || slot > Now ? double.NaN : rows[slot - First].Values[(int)s];
+    public double Get(Signal s, int slot) => slot < First || slot > Now ? double.NaN : rows[slot - First].Value(s);
     public int Length(int minutes)
     {
         long cutoff = LastMs - minutes * 60000L;
@@ -96,6 +108,9 @@ sealed class Samples(bool prior)
     }
     public void Replace(long boot, IEnumerable<Reading> input)
     {
+        boardCounts.Clear();
+        cooling = null;
+        ChannelRevision++;
         Boot = boot; rows.Clear(); cache.Clear(); Now = 0; Append(input);
     }
     public void Append(IEnumerable<Reading> input)
@@ -116,6 +131,7 @@ sealed class Samples(bool prior)
                 if (missing > 60) { Mark(1); Mark(missing); }
                 else for (int i = 1; i <= missing; i++) Mark(i);
             }
+            TrackChannels(frame, 1);
             rows.Add(frame); Now++; cache.Clear();
         }
     }
@@ -124,7 +140,9 @@ sealed class Samples(bool prior)
     {
         if (Count == 0 || (earliest > 0 && rows[0].Ms >= earliest)) return;
         int n = rows.FindIndex(r => earliest > 0 && !r.Placeholder && r.Ms >= earliest);
-        rows.RemoveRange(0, n < 0 ? Count : n);
+        if (n < 0) n = Count;
+        for (int i = 0; i < n; i++) TrackChannels(rows[i], -1);
+        rows.RemoveRange(0, n);
         cache.Clear();
     }
 
@@ -132,7 +150,7 @@ sealed class Samples(bool prior)
     internal double[] Series(Signal s, int start, int count)
     {
         var series = new double[count];
-        for (int i = 0; i < count; i++) series[i] = rows[start + i].Values[(int)s];
+        for (int i = 0; i < count; i++) series[i] = rows[start + i].Value(s);
         return series;
     }
 
@@ -204,23 +222,27 @@ sealed class Samples(bool prior)
     {
         var b = new StringBuilder("Sensor,Unit,Minimum,TimeOfMinimum,Maximum,TimeOfMaximum,WindowStart,WindowEnd,ValidSamples,Estimated,Session,BootId");
         b.AppendLine();
-        foreach (var (s, m) in Definitions)
+        foreach (var s in ExportChannels())
         {
+            var m = s.Metric;
             var st = StatsFor(s, minutes);
             string label = m.Name.StartsWith('+') ? "Rail " + m.Name : m.Name;
             b.AppendLine(string.Join(",", label, m.Unit, CsvValue(st.Min), ExactStamp(st.MinAge), CsvValue(st.Max),
-                ExactStamp(st.MaxAge), ExactStamp(Length(minutes) - 1), ExactStamp(0), st.Count, Estimated(s) ? "yes" : "no", CsvName, Boot));
+                ExactStamp(st.MaxAge), ExactStamp(Length(minutes) - 1), ExactStamp(0), st.Count, s.Estimated ? "yes" : "no", CsvName, Boot));
         }
         return b.ToString();
     }
+    Signal[] ExportChannels() => [.. Signal.Fixed, .. Table(1).Where(s => s.Index < 0)];
+
     public string Export()
     {
-        var b = new StringBuilder("LocalTime,Session,BootId," + string.Join(',', Keys)).AppendLine();
+        var columns = ExportChannels();
+        var b = new StringBuilder("LocalTime,Session,BootId," + string.Join(',', columns.Select(s => s.Key))).AppendLine();
         for (int k = 0; k < Count; k++)
         {
             if (rows[k].Placeholder) continue;
             b.Append(ExactStamp(Count - 1 - k)).Append(',').Append(CsvName).Append(',').Append(Boot);
-            foreach (var n in rows[k].Values) b.Append(',').Append(CsvValue(n));
+            foreach (var channel in columns) b.Append(',').Append(CsvValue(rows[k].Value(channel)));
             b.AppendLine();
         }
         return b.ToString();
@@ -250,7 +272,7 @@ sealed class Samples(bool prior)
             }
             else if (hotStart >= 0)
             {
-                events.Add(new(hotStart, "High CPU temperature", $"Package reached {hot:0.#} °C", "thermo", Definitions[Signal.Heat].Color, Signal.Heat));
+                events.Add(new(hotStart, "High CPU temperature", $"Package reached {hot:0.#} °C", "thermo", Signal.Heat.Metric.Color, Signal.Heat));
                 hotStart = -1; hot = 0;
             }
             if (watts >= 253)
@@ -259,16 +281,16 @@ sealed class Samples(bool prior)
             }
             else if (powerStart >= 0)
             {
-                events.Add(new(powerStart, "High CPU power", $"Package reached {power:0.#} W", "bolt", Definitions[Signal.Power].Color, Signal.Power));
+                events.Add(new(powerStart, "High CPU power", $"Package reached {power:0.#} W", "bolt", Signal.Power.Metric.Color, Signal.Power));
                 powerStart = -1; power = 0;
             }
         }
         var rail = Window(Signal.V12).Stats;
-        if (rail.Count > 0) events.Add(new(Now - rail.MinAge, "Lowest +12 V reading", $"{rail.Min:0.000} V · Estimated", "plug", Definitions[Signal.V12].Color, Signal.V12));
+        if (rail.Count > 0) events.Add(new(Now - rail.MinAge, "Lowest +12 V reading", $"{rail.Min:0.000} V · Estimated", "plug", Signal.V12.Metric.Color, Signal.V12));
         var peak = Window(Signal.Heat).Stats;
-        if (peak.Count > 0 && peak.Max < 100) events.Add(new(Now - peak.MaxAge, "Peak CPU temperature", $"{peak.Max:0.#} °C", "thermo", Definitions[Signal.Heat].Color, Signal.Heat));
+        if (peak.Count > 0 && peak.Max < 100) events.Add(new(Now - peak.MaxAge, "Peak CPU temperature", $"{peak.Max:0.#} °C", "thermo", Signal.Heat.Metric.Color, Signal.Heat));
         var max = Window(Signal.Power).Stats;
-        if (max.Count > 0 && max.Max < 253) events.Add(new(Now - max.MaxAge, "Peak CPU power", $"{max.Max:0.#} W", "bolt", Definitions[Signal.Power].Color, Signal.Power));
+        if (max.Count > 0 && max.Max < 253) events.Add(new(Now - max.MaxAge, "Peak CPU power", $"{max.Max:0.#} W", "bolt", Signal.Power.Metric.Color, Signal.Power));
         return events.OrderByDescending(e => e.Second).ToArray();
     }
 }

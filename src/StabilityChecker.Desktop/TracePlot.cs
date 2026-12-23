@@ -36,7 +36,7 @@ sealed class TracePlot : Control
         base.Render(dc);
         double w = Bounds.Width, h = Bounds.Height;
         if (w < 15 || h < 8) return;
-        var meta = Samples.Definitions[signal];
+        var meta = signal.Metric;
         var color = Tone(meta.Color);
         int? pinned = focus?.Invoke();
         var (index, n, end) = data.Viewport(count / 60, pinned);
@@ -73,10 +73,10 @@ sealed class TracePlot : Control
             var grid = new Pen(B(Line), 1);
             double[] ticks = signal switch
             {
-                Signal.Heat => [20, 40, 60, 80, 100],
-                Signal.Gpu => [20, 40, 60, 80],
-                Signal.Power => [0, 75, 150, 225, 300],
-                Signal.Fan or Signal.Fan2 => [600, 900, 1200, 1500, 1800],
+                _ when signal == Signal.Heat => [20, 40, 60, 80, 100],
+                _ when signal == Signal.Gpu => [20, 40, 60, 80],
+                _ when signal == Signal.Power => [0, 75, 150, 225, 300],
+                _ when signal.IsFan => [600, 900, 1200, 1500, 1800],
                 _ => Enumerable.Range(0, 5).Select(i => low + (high - low) * i / 4).ToArray()
             };
             foreach (var value in ticks)

@@ -36,57 +36,50 @@ sealed class NativeRecorder : IDisposable
         catch { Dispose(); throw; }
     }
 
-    static readonly bool UseBoardProfile = string.Equals(
-        Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS", "BaseBoardProduct", "") as string,
-        "B760 DS3H DDR4", StringComparison.OrdinalIgnoreCase);
-    // An unavailable device only leaves a gap for its own readings. Keep
-    // sampling the other devices and try the failed device again next tick.
-    internal static void Collect(IEnumerable<IHardware> devices, Dictionary<string, double> d)
+    internal static void Collect(IEnumerable<IHardware> devices, Dictionary<string, double> readings, BoardScan? scan = null)
     {
-        foreach (var hw in devices)
+        foreach (var device in devices) Visit(device);
+        scan?.Finish(readings);
+
+        void Visit(IHardware device)
         {
-            try { CollectDevice(hw, d); } catch (Exception) { }
-            try { Collect(hw.SubHardware, d); } catch (Exception) { }
+            try
+            {
+                if (device.HardwareType is HardwareType.SuperIO or HardwareType.EmbeddedController)
+                    scan?.Read(device, readings);
+                else
+                    CollectDevice(device, readings);
+            }
+            catch (Exception ex) { scan?.Report.Failed(device.HardwareType, ex); }
+            try
+            {
+                foreach (var child in device.SubHardware) Visit(child);
+            }
+            catch (Exception ex) { scan?.Report.Failed(device.HardwareType, ex); }
         }
     }
 
-    static void CollectDevice(IHardware hw, Dictionary<string, double> d)
+    static void CollectDevice(IHardware hw, Dictionary<string, double> readings)
     {
         hw.Update();
         bool gpu = hw.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel;
-        foreach (var s in hw.Sensors)
+        foreach (var sensor in hw.Sensors)
         {
-            if (s.Value is not float value || !float.IsFinite(value)) continue;
-            string? key = (hw.HardwareType, s.SensorType) switch
+            if (sensor.Value is not float value || !float.IsFinite(value)) continue;
+            Signal? signal = (hw.HardwareType, sensor.SensorType) switch
             {
-                (HardwareType.Cpu, SensorType.Temperature) when s.Name == "CPU Package" || s.Name.Contains("Tctl") => "CPU_Package_C",
-                (HardwareType.Cpu, SensorType.Power) when s.Name == "CPU Package" => "CPU_Package_W",
-                (HardwareType.Cpu, SensorType.Load) when s.Name == "CPU Total" => "CPU_load_pct",
-                (HardwareType.Cpu, SensorType.Voltage) when s.Index == 0 => "CPU_Core_V",
-                (_, SensorType.Temperature) when gpu && s.Index == 0 => "GPU_C",
-                (_, SensorType.Fan) when gpu && s.Index == 0 => "GPU_fan_RPM",
-                (HardwareType.SuperIO, SensorType.Fan) when s.Index is 0 or 4 => Samples.Keys[s.Index == 0 ? (int)Signal.Fan : (int)Signal.Fan2],
-                (HardwareType.SuperIO, SensorType.Temperature) when s.Index == 2 => Samples.Keys[(int)Signal.Board],
-                (HardwareType.SuperIO, SensorType.Voltage) when s.Name == "+12V" => "Rail_12V_est_V",
-                (HardwareType.SuperIO, SensorType.Voltage) when s.Name == "+5V" => "Rail_5V_est_V",
-                (HardwareType.SuperIO, SensorType.Voltage) when s.Name == "+3.3V" => "Rail_3V3_est_V",
+                (HardwareType.Cpu, SensorType.Temperature) when sensor.Name == "CPU Package" || sensor.Name.Contains("Tctl") => Signal.Heat,
+                (HardwareType.Cpu, SensorType.Power) when sensor.Name == "CPU Package" => Signal.Power,
+                (HardwareType.Cpu, SensorType.Load) when sensor.Name == "CPU Total" => Signal.Load,
+                (HardwareType.Cpu, SensorType.Voltage) when sensor.Index == 0 => Signal.CoreV,
+                (_, SensorType.Temperature) when gpu && sensor.Index == 0 => Signal.Gpu,
+                (_, SensorType.Fan) when gpu && sensor.Index == 0 => Signal.GpuFan,
                 _ => null
             };
-            if (key != null) d.TryAdd(key, value);
-            // Only raw channels on this exact board/chip pair use the estimated
-            // divider ratios. Never scale an already labelled voltage twice.
-            if (UseBoardProfile && hw.HardwareType == HardwareType.SuperIO && hw.Name.Contains("IT8689E")
-                && s.SensorType == SensorType.Voltage && s.Name.StartsWith("Voltage #", StringComparison.Ordinal))
-            {
-                switch (s.Index)
-                {
-                    case 1: d.TryAdd("Rail_3V3_est_V", value * 1.65); break;
-                    case 2: d.TryAdd("Rail_12V_est_V", value * 6); break;
-                    case 3: d.TryAdd("Rail_5V_est_V", value * 2.5); break;
-                }
-            }
+            if (signal != null) readings.TryAdd(signal.Key, value);
         }
     }
+
     public void Tick()
     {
         Dictionary<string, double> d = [];

@@ -120,7 +120,7 @@ var original = DateTimeOffset.Now.AddMinutes(-65);
 test.Replace(11, Enumerable.Range(0, 3900).Select(n =>
 {
     var ts = original.AddSeconds(n);
-    return new Reading(ts.ToUnixTimeMilliseconds(), ts, Enumerable.Repeat((double)n, 12).ToArray());
+    return new Reading(ts.ToUnixTimeMilliseconds(), ts, Enumerable.Repeat((double)n, Samples.Keys.Length).ToArray());
 }));
 Assert(test.Count == 3900 && test.StatsFor(Signal.Heat, 60).Min == 300 && test.StatsFor(Signal.Heat, 15).Min == 3000 && test.StatsFor(Signal.Heat, 5).Min == 3600, "Window boundaries");
 Console.WriteLine("OK  Exact 5, 15 and 60 minute ranges");
@@ -139,7 +139,7 @@ foreach (int slot in new[] {test.First, test.First + 1, test.SlotAt(.5), test.No
 var frozen = test.SlotAt(.5);
 var value = test.Get(Signal.Heat, frozen);
 var nextStamp = original.AddSeconds(3900);
-test.Append([new(nextStamp.ToUnixTimeMilliseconds(), nextStamp, new double[12])]);
+test.Append([new(nextStamp.ToUnixTimeMilliseconds(), nextStamp, new double[Samples.Keys.Length])]);
 Assert(test.Get(Signal.Heat, frozen) == value, "Live append preserves selected second");
 var empty = new Samples(true);
 Assert(empty.Viewport(5, null).Count == 0 && empty.ChartStats(Signal.Power, 15, null).Count == 0, "Empty history");
@@ -150,7 +150,7 @@ Assert(!tracks.Split && tracks.At(0, .05) == (test, test.First), "Current only")
 saved.Replace(10, Enumerable.Range(0, 60).Select(n =>
 {
     var t = original.AddHours(-2).AddSeconds(n);
-    return new Reading(t.ToUnixTimeMilliseconds(), t, new double[12]);
+    return new Reading(t.ToUnixTimeMilliseconds(), t, new double[Samples.Keys.Length]);
 }));
 Assert(tracks.Split && tracks.At(-1, .05) == (saved, saved.First) && tracks.At(2, .05) == (test, test.Now), "Both endpoints");
 Assert(tracks.At(.5, .05) == (saved, saved.Now) && tracks.At(.51, .05) == (test, test.First), "Skip downtime");
@@ -176,17 +176,17 @@ Assert(selection.Channels.SequenceEqual(new[]{ Signal.Load, Signal.Power, Signal
 selection.Single = Signal.Load;
 selection.Toggle(Signal.Load);
 Assert(selection.Channels.SequenceEqual(new[]{ Signal.Load }), "Last channel remains visible");
-Assert(Samples.Cards.Contains(Signal.Load) && Samples.Keys[(int)Signal.Load] == "CPU_load_pct", "Total CPU card");
+Assert(Samples.Cards.Contains(Signal.Load) && Samples.Keys[Signal.Load.Index] == "CPU_load_pct", "Total CPU card");
 var cpu = new Samples(false);
 cpu.Replace(1, new double[]{0, double.NaN, 100}.Select((value, i) => {
     var values = Enumerable.Repeat(double.NaN, Samples.Keys.Length).ToArray();
-    values[(int)Signal.Load] = value;
+    values[Signal.Load.Index] = value;
     var timestamp = original.AddSeconds(i);
     return new Reading(timestamp.ToUnixTimeMilliseconds(), timestamp, values);
 }));
 var utilization = cpu.ChartStats(Signal.Load, 5, cpu.First);
 Assert(utilization.Count == 2 && utilization.Mean == 50 && utilization.Min == 0 && utilization.Max == 100, "CPU range and missing sample");
-Assert(cpu.Export().Split('\n')[0].TrimEnd().EndsWith(",CPU_load_pct") &&
+Assert(cpu.Export().Split('\n')[0].TrimEnd().Split(',').Contains("CPU_load_pct") &&
     cpu.ExportExtremes(5).Contains("CPU usage,%,0,"), "CPU usage exports");
 Console.WriteLine("OK  Multi-selection, total CPU usage, gaps, range and exports");
 var candleSeries = new Samples(false);
@@ -502,6 +502,7 @@ Console.WriteLine("OK  Power service commands, validation and readback");
     }
     Console.WriteLine("OK  Database budget, rollover, live resize, oldest-first eviction and integrity");
 }
+SensorChecks.Run(temp.Root);
 PowerDialogChecks.Run(temp.Root);
 if (args.Contains("--native"))
 {

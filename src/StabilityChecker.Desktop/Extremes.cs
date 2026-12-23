@@ -12,7 +12,7 @@ sealed partial class Dashboard
         Remember();
         page = View.Overview;
         panel = "";
-        group = Array.FindIndex(Samples.Tables, channels => channels.Contains(signal));
+        group = data.Table(0).Contains(signal) ? 0 : data.Table(1).Contains(signal) ? 1 : 2;
         Rebuild();
     }
 
@@ -21,7 +21,7 @@ sealed partial class Dashboard
 
     Control ExtremeCell(Signal signal, Func<Stat> read, bool minimum, int range, bool compact = false)
     {
-        var metric = Samples.Definitions[signal];
+        var metric = signal.Metric;
         string color = minimum ? MinColor : MaxColor;
         var value = Changing(() => metric.Format(minimum ? read().Min : read().Max),
             compact ? 13 : 14.5, color, 600).Right();
@@ -49,16 +49,15 @@ sealed partial class Dashboard
         var heading = Col("*,Auto", title, RangePicker()).Pad(18);
         var labels = Col(cols, Text("Sensor", 12, Sub), Text("Trend", 12, Sub), Text(data.Prior ? "Last" : "Current", 12, Sub).Right(),
             ExtremeHeader(true), ExtremeHeader(false), new Border()).Pad(18);
-        var rows = new List<Control> { heading, Box(labels, Light ? "#F1F4F7" : "#191C20") };
-        string heights = "50,31";
+        var rows = new List<Control>();
         foreach (var index in new[] { 0, 2, 1 })
         {
-            foreach (var signal in Samples.Tables[index])
+            foreach (var signal in data.Table(index))
             {
-                var m = Samples.Definitions[signal];
+                var m = signal.Metric;
                 var tone = Tone(m.Color);
                 var name = H(10, UI.Icon(m.Icon, 17, tone), Text(m.Name, 13.5, Fg, 500));
-                if (Samples.Estimated(signal))
+                if (signal.Estimated)
                     name.Children.Add(Box(Text("EST", 9.5, Sub, 600), Hover, 4, Line, new(5, 1)).Tip("Estimated board reading; scaling depends on the motherboard."));
                 var line = new TracePlot(data, signal, minutes, spark: true)
                 { Height = 30, VerticalAlignment = VerticalAlignment.Center };
@@ -71,15 +70,15 @@ sealed partial class Dashboard
                     ExtremeCell(signal, () => stat, false, minutes),
                     UI.Icon("right", 15, Quiet).Right());
                 rows.Add(Rule());
-                rows.Add(Tap(Box(row.Pad(18)), () => SelectMetric(signal)));
-                heights += ",1,*";
+                var item = Tap(Box(row.Pad(18)), () => SelectMetric(signal));
+                item.Height = 43;
+                rows.Add(item);
             }
         }
         var footer = H(8, UI.Icon("info", 16, Sub),
             Text("Select a minimum or maximum to inspect its first occurrence. Missing samples are excluded.", 12, Sub)).Pad(18);
-        rows.Add(Rule());
-        rows.Add(footer);
-        var box = Box(Row(heights + ",1,36", rows.ToArray()), Card, 9, Line);
+        var box = Box(Row("50,31,*,1,36", heading, Box(labels, Light ? "#F1F4F7" : "#191C20"),
+            new ScrollViewer { Content = V(0, rows.ToArray()) }, Rule(), footer), Card, 9, Line);
         box.Margin = new(18, 6, 18, 0);
         return box;
     }

@@ -1,0 +1,44 @@
+{
+  "Version": 1,
+  "Source": "7acfdb0d52c99bb619fbf81def54d3efd5269eba",
+  "Intel": "3C48508D4802EF2684018CB22CF52896A44875BD1157F41E27A7D67CEC25C642",
+  "Amd": "F44D72089180B9D0BB56A43A82DBAAE133A47AC0B624849554DBDC2B457DC5E2",
+  "Additional": [
+    {
+      "Vendor": "ASUS",
+      "Model": "P8H77-I",
+      "Chip": "it8771e",
+      "Labels": {
+        "in2": "+12V",
+        "in3": "+5V",
+        "in4": "+3.3V",
+        "fan1": "CPU",
+        "fan2": "Chassis",
+        "temp1": "CPU",
+        "temp2": "Board"
+      },
+      "Dividers": {
+        "in2": 6,
+        "in3": 2.5,
+        "in4": 1.6483333333333334
+      }
+    },
+    {
+      "Vendor": "BIOSTAR",
+      "Model": "A960D+V2",
+      "Chip": "it8728f",
+      "Labels": {
+        "in2": "+12V",
+        "in3": "+5V",
+        "fan1": "CPU",
+        "fan2": "System 1",
+        "temp1": "CPU",
+        "temp3": "System"
+      },
+      "Dividers": {
+        "in2": 6,
+        "in3": 2.5
+      }
+    }
+  ]
+}

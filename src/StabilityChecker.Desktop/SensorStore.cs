@@ -16,15 +16,14 @@ sealed record ChartPreferences(string[]? Channels = null, bool Candles = false,
         ["CPU_Package_W", "CPU_load_pct", "CPU_Package_C"], Minutes: 5);
 
     internal static ChartPreferences Capture(SeriesSelection selection, bool candles, CandleBody body, int minutes) =>
-        new(selection.Channels.Select(signal => Samples.Keys[(int)signal]).ToArray(), candles, body.ToString(), minutes);
+        new(selection.Channels.Select(signal => signal.Key).ToArray(), candles, body.ToString(), minutes);
 
     internal (CandleBody? Mode, CandleBody Preferred, int Minutes) Restore(SeriesSelection selection)
     {
         var signals = new List<Signal>();
         foreach (var key in Channels ?? [])
         {
-            int index = Array.IndexOf(Samples.Keys, key);
-            if (index >= 0 && !signals.Contains((Signal)index)) signals.Add((Signal)index);
+            if (Signal.Parse(key) is { } signal && !signals.Contains(signal)) signals.Add(signal);
         }
         selection.Single = signals.FirstOrDefault(Signal.Heat);
         foreach (var signal in signals.Skip(1)) selection.Toggle(signal);
@@ -258,6 +257,7 @@ sealed class SensorStore : IDisposable
         if (excludePrior.HasValue) q.Parameters.AddWithValue("$prior", excludePrior.Value);
         q.Parameters.AddWithValue("$id", boot); q.Parameters.AddWithValue("$t", after);
         var readings = new List<Reading>();
+        var channels = new Dictionary<string, Signal?>(StringComparer.Ordinal);
         using var cursor = q.ExecuteReader();
         while (cursor.Read())
         {
@@ -265,19 +265,28 @@ sealed class SensorStore : IDisposable
             if (!DateTimeOffset.TryParse(cursor.GetString(1), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var stamp))
                 stamp = DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime();
             var values = Enumerable.Repeat(double.NaN, Samples.Keys.Length).ToArray();
+            Dictionary<Signal, double>? board = null;
             try
             {
                 using var json = JsonDocument.Parse(cursor.GetString(2));
                 if (json.RootElement.ValueKind == JsonValueKind.Object)
                     foreach (var field in json.RootElement.EnumerateObject())
                     {
-                        int i = Array.IndexOf(Samples.Keys, field.Name);
-                        if (i >= 0 && field.Value.ValueKind == JsonValueKind.Number && field.Value.TryGetDouble(out double n) && double.IsFinite(n))
-                            values[i] = n;
+                        if (field.Value.ValueKind != JsonValueKind.Number || !field.Value.TryGetDouble(out double n) || !double.IsFinite(n))
+                            continue;
+                        string key = field.Name;
+                        if (!channels.TryGetValue(key, out var signal))
+                        {
+                            signal = Signal.Parse(key);
+                            if (channels.Count < 4096) channels.Add(key, signal);
+                        }
+                        if (signal == null) continue;
+                        if (signal.Index >= 0) values[signal.Index] = n;
+                        else (board ??= [])[signal] = n;
                     }
             }
             catch (JsonException) { /* keep a visible gap at this timestamp */ }
-            readings.Add(new(ms, stamp, values, BootId: cursor.GetInt64(3)));
+            readings.Add(new(ms, stamp, values, BootId: cursor.GetInt64(3), BoardValues: board));
         }
         return readings.ToArray();
     }

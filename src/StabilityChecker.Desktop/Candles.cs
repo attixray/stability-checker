@@ -64,7 +64,7 @@ static class CandleDrawing
         int seconds, CandleBody mode, Func<int, double> x, Func<double, double> y,
         int cursor, bool overlay, int minSlot = -1, int maxSlot = -1)
     {
-        var color = Tone(Samples.Definitions[signal].Color);
+        var color = Tone(signal.Metric.Color);
         var wick = new Pen(B(Tint(color, overlay ? (byte)192 : (byte)235)), 1.15);
         var outline = new Pen(B(Tint(color, 230)), 1.15);
         var filled = B(Tint(color, overlay ? (byte)128 : (byte)204));
@@ -120,7 +120,7 @@ static class CandleDrawing
     internal static void Tooltip(DrawingContext dc, Samples data, Signal signal, Candle bar, CandleBody mode,
         double x, double limit, double top)
     {
-        var m = Samples.Definitions[signal];
+        var m = signal.Metric;
         var band = bar.Body(mode);
         string Value(double v) => v.ToString(m.Unit == "V" ? "0.####" : "0.##",
             System.Globalization.CultureInfo.InvariantCulture) + " " + m.Unit;
