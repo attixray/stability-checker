@@ -6,7 +6,7 @@ Stability Checker records Windows hardware readings in a size-limited database s
 
 ![Default five-minute view with CPU temperature, usage and power overlaid above the recording timeline and voltage readings](docs/images/overview.png)
 
-*Screenshots show Stability Checker 1.0.24 with simulated sensor readings.*
+*Screenshots use simulated readings. Settings shows the 1.0.25 service update option. The other views show 1.0.24.*
 
 ## First recording
 
@@ -48,7 +48,7 @@ The installer offers two independent services. Both start with Windows, run as L
 
 If required, setup downloads the [official PawnIO installer](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0) and checks its SHA-256 digest. If Windows requests a driver reboot, complete it and rerun setup. Approve service installation with the same administrator account. Run the full installer again to add or update either service. Updating a running power service restarts it and reapplies any enabled startup profile.
 
-Silent setup (`--silent`) and in-app updates install the desktop only. Desktop uninstallation leaves the selected services in place. To remove a service, first disable any startup power profile, then run `Stop-Service` followed by `Remove-Service` with that service's name in an elevated PowerShell 7 session. After removal, delete the corresponding folder under `Program Files` (`StabilityChecker.SensorService` or `StabilityChecker.PowerService`).
+Silent setup (`--silent`) installs the desktop only. [Manual in-app updates](#local-storage-and-updates) also update an existing sensor service. Desktop uninstallation leaves the selected services in place. To remove a service, first disable any startup power profile, then run `Stop-Service` followed by `Remove-Service` with that service's name in an elevated PowerShell 7 session. After removal, delete the corresponding folder under `Program Files` (`StabilityChecker.SensorService` or `StabilityChecker.PowerService`).
 
 ## Compare sensors
 
@@ -56,7 +56,7 @@ Silent setup (`--silent`) and in-app updates install the desktop only. Desktop u
 
 **CPU clock** shows the highest reported core clock in each sample, in GHz. Click the card after the fan to plot it. The value excludes bus and effective clocks.
 
-On supported Intel CPUs, the sensor reader checks the [live thermal, power and current limit flags](https://cdrdv2-public.intel.com/874253/335592-090-sdm-vol-4.pdf#page=32) on each physical core. To use this feature with an older sensor service, rerun setup and select **Update sensor service**. The CPU power service is independent.
+On supported Intel CPUs, the sensor reader checks the [live thermal, power and current limit flags](https://cdrdv2-public.intel.com/874253/335592-090-sdm-vol-4.pdf#page=32) on each physical core. If your sensor service predates 1.0.24, [update it in Settings](#local-storage-and-updates) or select **Update sensor service** in the full installer. The CPU power service is independent.
 
 - Three thin strips above the time labels mark thermal (red), power (amber) and current (violet) limits. Click **Thermal**, **Power** or **Current** beside the timeline to hide or show that strip. Recording continues while hidden. Both line and candle charts use the original sample times.
 - Under **Processors**, **On** means at least one core reported that limit. **Off** requires a complete reading. A dash means unavailable. **Average** is the percentage of valid samples marked **On**.
@@ -166,13 +166,19 @@ For a support request, include the board revision and a comparison with the firm
 
 The built-in recorder samples approximately once per second. **Settings → Database size limit** sets the maximum size of `%LocalAppData%\StabilityChecker.Data\sensors.sqlite` in decimal MB. The default is **20 MB**. Enter a whole number from 1 to 500 and choose **Apply**. Reducing the limit requires confirmation and can permanently remove older measurements. The writer reads the new setting on its next sample.
 
-![Settings with a 20 MB database size limit, sensor access, CPU power limits and manual updates](docs/images/settings.png)
+![Settings with a 20 MB database limit and the Update service button after a cancelled service update](docs/images/settings.png)
 
 The limit applies to the main database file, rounded down to whole SQLite pages. The WAL, shared memory, temporary files and CSV exports are separate. At capacity, the recorder reuses space from the oldest readings across all boots. There is no fixed time, row or boot count cutoff. Available history depends on sensor count and sampling rate. Settings and sensor data stay on the PC. Uninstalling the app leaves the recordings in place.
 
 If you already use a compatible background recorder, **Settings → Data source → Choose file** opens its SQLite database read-only. Choosing the built-in database switches back to local recording. **Auto** restores discovery. When the status bar shows **Background recorder**, that process manages recording and permissions. The compatible auto-discovered recorder also reads its size setting from a `.limit-mb` file alongside its database. Other external databases are read-only and manage retention independently.
 
-Choose **Settings → Updates → Check for updates** to check GitHub Releases manually. Choose **Apply & restart** for an application update. When the application is current, the same check looks for a newer [profile database](src/StabilityChecker.Desktop/Profiles/version.json). Choose **Update profiles** to download it, then restart the app. For manual access, enable sensors again. The app verifies the catalog hashes before replacing the local copy. If the cache is damaged, the reader uses the bundled database. Monitoring works offline.
+Choose **Settings → Updates → Check for updates** to check GitHub Releases manually. Select **Apply & restart** to download the update and restart the app.
+
+Starting with updates **to 1.0.25**, the package includes the sensor service installer. If your account already has an older sensor service, Windows requests administrator approval after the app restarts. Approve with the account that installed the service. A running service briefly restarts and the built-in recorder reconnects. A stopped service stays stopped.
+
+If you cancel, the updated desktop stays installed. Choose **Settings → Updates → Update service** to retry from the local package. Normal app launches do not trigger this prompt. Use the full installer to add a missing service or update the CPU power service or PawnIO. External recorders manage their own readers.
+
+When the application is current, the same check looks for a newer [profile database](src/StabilityChecker.Desktop/Profiles/version.json). Choose **Update profiles** to download it, then restart the app. For manual access, enable sensors again. The app verifies the catalog hashes before replacing the local copy. If the cache is damaged, the reader uses the bundled database. Monitoring works offline.
 
 ## Build from source
 
@@ -185,10 +191,10 @@ dotnet run --project tests/StabilityChecker.Checks -c Release --no-build
 dotnet run --project src/StabilityChecker.Desktop -c Release --no-build
 ```
 
-To run the checks and build the Windows installer and update feed, use a fresh version number for each release. The packaging script compiles a small WPF setup wizard with the .NET Framework compiler included with Windows. The wizard embeds the Velopack desktop installer and the self-contained Windows service payload.
+To run the checks and build the Windows installer and update feed, use a fresh version number for each release. The packaging script compiles the setup wizard and service installer with the .NET Framework compiler included with Windows. Both the wizard and the desktop app verify the SHA-256 digest of the service installer bundled in the Velopack package before requesting administrator approval.
 
 ```powershell
-./scripts/Pack.ps1 -Version 1.0.24
+./scripts/Pack.ps1 -Version 1.0.25
 ```
 
 Publish the three files from `artifacts/releases/<version>/` together in the same GitHub release. Users only need the setup EXE. Velopack reads `releases.win.json` and downloads the matching full `.nupkg` for in-app updates.

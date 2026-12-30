@@ -542,6 +542,7 @@ Console.WriteLine("OK  Power service commands, validation and readback");
 }
 SensorChecks.Run(temp.Root);
 PowerDialogChecks.Run(temp.Root);
+ServiceUpdateChecks.Run(temp.Root);
 if (args.Contains("--native"))
 {
     Assert((legacy with { Database = alias }).Save(), "Restore an explicit built-in database path");

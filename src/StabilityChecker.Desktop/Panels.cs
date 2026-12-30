@@ -188,6 +188,27 @@ sealed partial class Dashboard
         finally { setupRunning = false; Rebuild(); }
     }
     bool checking;
+    internal Func<bool> SensorUpdatePending { get; init; } = SensorServiceUpdate.Pending;
+    internal Func<Task<string>> ApplySensorUpdate { get; init; } = SensorServiceUpdate.ApplyAsync;
+
+    internal async Task FinishSensorUpdate()
+    {
+        if (disposed || renderOnly || checking || setupRunning || powerDialog != null || !SensorUpdatePending()) return;
+        setupRunning = true;
+        try
+        {
+            info = "Updating sensor service. Approve the Windows prompt…";
+            ShowSettings();
+            info = await ApplySensorUpdate();
+        }
+        catch (Exception) { info = "Sensor service update failed. Retry in Settings."; }
+        finally
+        {
+            setupRunning = false;
+            if (!disposed) Rebuild();
+        }
+    }
+
     const string ReleasesRepo = "https://github.com/attixray/stability-checker";
 
     async Task CheckUpdates()
@@ -222,11 +243,14 @@ sealed partial class Dashboard
                 return;
             }
             pending = await updater.CheckForUpdatesAsync();
-            if (pending != null) info = $"Version {pending.TargetFullRelease.Version} available. Apply and restart?";
+            if (pending != null) info = SensorConnection.Installed
+                ? $"Version {pending.TargetFullRelease.Version} available. Windows may ask to update sensors."
+                : $"Version {pending.TargetFullRelease.Version} available. Apply and restart?";
             else
             {
                 profileUpdate = await ProfileFiles.CheckAsync();
-                info = profileUpdate == null ? "You are up to date." : "A sensor profile update is available.";
+                info = profileUpdate != null ? "A sensor profile update is available." :
+                    SensorUpdatePending() ? "The app is current. A sensor service update is available." : "You are up to date.";
             }
         }
         catch
@@ -342,6 +366,13 @@ sealed partial class Dashboard
                 ? H(7, UI.Icon("check", 16, Good), Text("External reader", 12.5, Good, 600))
                 : UI.Button("info", "Copy sensor report", async () => await CopySensorReport())
             : UI.Button("cpu", driver == null ? "Install PawnIO" : "Enable sensors", async () => await EnableSensors());
+        var updateButtons = H(6);
+        bool servicePending = !renderOnly && SensorUpdatePending();
+        if (servicePending)
+            updateButtons.Children.Add(UI.Button("cpu", "Update service", async () => await FinishSensorUpdate()));
+        updateButtons.Children.Add(UI.Button("history", checking ? (pending == null && profileUpdate == null ? "Checking…" : "Downloading…") :
+            profileUpdate != null ? "Update profiles" : pending == null ? "Check for updates" : "Apply & restart", async () => await CheckUpdates()));
+        updateButtons.IsEnabled = !checking && !setupRunning;
         var content = V(0, header, Rule(),
             option("Appearance", "Choose a theme for the dashboard.", themes),
             Rule().Pad(20), option("Accent color", "Minimum and maximum markers stay blue and red.", colors),
@@ -365,9 +396,8 @@ sealed partial class Dashboard
                 "Read CPU and board sensors for this session.", driverAction),
             Rule().Pad(20), option("CPU power limits", "Adjust PL1 and PL2 using the local power service.",
                 powerButton = UI.Button("bolt", "Power limits", OpenLimits)),
-            Rule().Pad(20), option("Updates", "Checks GitHub only when you request it.",
-                UI.Button("history", checking ? (pending == null && profileUpdate == null ? "Checking…" : "Downloading…") :
-                    profileUpdate != null ? "Update profiles" : pending == null ? "Check for updates" : "Apply & restart", async () => await CheckUpdates())),
+            Rule().Pad(20), option("Updates", servicePending ? "Sensor service update available." :
+                "Checks GitHub only when you request it.", updateButtons),
             Rule(), Col("*,Auto", Text(info == "" ? "All readings and preferences stay on this PC." : info, 12, Sub), UI.Button("check", "Done", () => { info = ""; Toggle("settings"); }, true)).Pad(20, 12));
         var dialog = WindowFrame(content, Card); dialog.Width = 610; return dialog;
     }

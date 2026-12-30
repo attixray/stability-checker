@@ -6,7 +6,7 @@
     <RootNamespace>StabilityChecker.Desktop</RootNamespace>
     <AssemblyName>StabilityChecker</AssemblyName>
     <Product>Stability Checker</Product>
-    <Version>1.0.24</Version>
+    <Version>1.0.25</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
@@ -15,6 +15,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="StabilityChecker.Checks" />
+    <AssemblyMetadata Include="ServiceInstallerSHA256" Value="$(ServiceInstallerSHA256)" Condition="'$(ServiceInstallerSHA256)' != ''" />
     <PackageReference Include="Avalonia.Desktop" Version="11.3.23" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.23" />
     <PackageReference Include="Velopack" Version="1.2.161" />

@@ -5,7 +5,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Threading.Tasks;
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Windows;
@@ -29,15 +28,8 @@ static class Setup
             if (args.Length == 1 && args[0] == "--verify-package")
             {
                 VerifyOptions();
-                ServiceSetup.VerifyPayload();
                 using (var desktop = Resource("Desktop.exe"))
                     if (Hash(desktop) != Build.DesktopHash) return 3;
-                return 0;
-            }
-            if (args.Length == 2 && (args[0] == "--power-service" || args[0] == "--sensor-service" || args[0] == "--both-services"))
-            {
-                if (args[0] != "--power-service") ServiceSetup.Sensors.Install(args[1]);
-                if (args[0] != "--sensor-service") ServiceSetup.Power.Install(args[1]);
                 return 0;
             }
             if (args.Length != 0 && !silent) return 2;
@@ -85,7 +77,7 @@ static class Setup
                         progress.Text = "Installing selected Windows services…";
                         string operation = sensors ? (service ? "--both-services" : "--sensor-service") : "--power-service";
                         string sid = WindowsIdentity.GetCurrent().User.Value;
-                        if (await Task.Run(() => Run(Assembly.GetExecutingAssembly().Location, operation + " " + sid, true)) != 0)
+                        if (await Task.Run(() => InstallServices(desktop, operation + " " + sid)) != 0)
                             throw new InvalidOperationException("Windows could not finish installing the selected services.");
                     }
                 }
@@ -200,6 +192,13 @@ static class Setup
     {
         using (var desktop = Resource("Desktop.exe"))
             return RunPayload(desktop, Build.DesktopHash, "StabilityChecker-win-Setup.exe", "--silent", false);
+    }
+
+    static int InstallServices(string desktop, string arguments)
+    {
+        const string helper = "StabilityChecker.ServiceSetup.exe";
+        using (var source = File.OpenRead(Path.Combine(Path.GetDirectoryName(desktop), helper)))
+            return RunPayload(source, Build.HelperHash, helper, arguments, true);
     }
 
     static int Run(string path, string arguments, bool elevate)

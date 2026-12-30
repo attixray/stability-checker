@@ -8,43 +8,11 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.ServiceProcess;
 
-sealed class ServiceSetup
+sealed partial class ServiceSetup
 {
-    internal static readonly ServiceSetup Power = new ServiceSetup(false);
-    internal static readonly ServiceSetup Sensors = new ServiceSetup(true);
-    const string Payload = "StabilityChecker.PowerService";
-    const string Exe = Payload + ".exe";
-    readonly bool sensors;
-    readonly string Name, Folder, Key;
-
-    ServiceSetup(bool sensorService)
-    {
-        sensors = sensorService;
-        Name = sensors ? "StabilityCheckerSensors" : "StabilityCheckerPower";
-        Folder = sensors ? "StabilityChecker.SensorService" : Payload;
-        Key = @"SYSTEM\CurrentControlSet\Services\" + Name;
-    }
-
-    internal static bool Supported()
-    {
-        return StabilityChecker.Desktop.CpuRange.Current.Supported;
-    }
-
-    internal static bool HasDriver()
-    {
-        if (!File.Exists(@"C:\Program Files\PawnIO\PawnIOLib.dll")) return false;
-        try { using (var driver = new ServiceController("PawnIO")) return driver.Status == ServiceControllerStatus.Running; }
-        catch (InvalidOperationException) { return false; }
-    }
-
-    internal bool Installed()
-    {
-        using (var key = Registry.LocalMachine.OpenSubKey(Key)) return key != null;
-    }
-
-    // The only input to an elevated installation is the original account SID.
+    // Only the operation and original account SID come from the caller.
     // Always install our embedded files in the fixed machine directory.
-    internal void Install(string sid)
+    internal void Install(string sid, bool updateOnly = false)
     {
         var user = WindowsIdentity.GetCurrent();
         if (!new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator) ||
@@ -56,14 +24,20 @@ sealed class ServiceSetup
         string dest = Path.Combine(root, Folder);
         string image = "\"" + Path.Combine(dest, Exe) + "\" " + sid + (sensors ? " --sensors" : "");
         bool existing = Installed();
+        if (updateOnly && (!sensors || !existing))
+            throw new InvalidOperationException("The sensor service is no longer installed.");
         if (existing != Directory.Exists(dest) || (existing && IsLink(dest)))
             throw new InvalidOperationException("Unexpected service installation directory. No files replaced.");
         if (existing)
         {
             Validate(image);
             string path = Path.Combine(dest, Exe);
-            if (IsLink(path) || new Version(FileVersionInfo.GetVersionInfo(path).FileVersion) > new Version(Build.FileVersion))
+            if (IsLink(path)) throw new InvalidOperationException("Unexpected service path.");
+            var installed = new Version(FileVersionInfo.GetVersionInfo(path).FileVersion);
+            var target = new Version(Build.FileVersion);
+            if (installed > target)
                 throw new InvalidOperationException("Cannot replace a newer or unrecognized service.");
+            if (updateOnly && installed == target) { RecordVersion(); return; }
         }
 
         string stage = Path.Combine(root, Folder + ".new-" + Guid.NewGuid().ToString("N"));
@@ -106,6 +80,7 @@ sealed class ServiceSetup
             Validate(image);
             if (!existing || restart) Start();
             if (created) Sc("config " + Name + " start= auto");
+            if (sensors) RecordVersion();
         }
         catch (Exception original)
         {
@@ -131,6 +106,14 @@ sealed class ServiceSetup
             Cleanup(stage);
         }
         if (moved) Cleanup(backup);
+    }
+
+    // The per-user app cannot read files in the protected service directory.
+    // Record a version only after successful replacement and restart.
+    void RecordVersion()
+    {
+        using (var key = Registry.LocalMachine.OpenSubKey(Key, true))
+            key.SetValue("StabilityCheckerVersion", Build.FileVersion, RegistryValueKind.String);
     }
 
     static bool IsLink(string path) { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }

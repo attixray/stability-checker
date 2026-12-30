@@ -34,6 +34,7 @@ static class Program
     internal static string Version => typeof(Program).Assembly.GetName().Version!.ToString(3);
     internal static string? CheckPath;
     internal static bool StartTray, OpenPrevious, StartComparison;
+    internal static bool RestartedAfterUpdate;
     internal static EventWaitHandle? Activation;
     internal static string? Database;
     [STAThread]
@@ -44,7 +45,9 @@ static class Program
         {
             try { return Advanced.RunReader(parent, tag); } catch { return 8; }
         }
-        VelopackApp.Build().SetAutoApplyOnStartup(false).OnBeforeUninstallFastCallback(_ => Login.Set(false)).Run();
+        VelopackApp.Build().SetAutoApplyOnStartup(false)
+            .OnRestarted(_ => RestartedAfterUpdate = true)
+            .OnBeforeUninstallFastCallback(_ => Login.Set(false)).Run();
         SQLitePCL.Batteries_V2.Init();
         if (args is ["--check", var file]) CheckPath = Path.GetFullPath(file);
         if (args is ["--database", var path]) Database = Path.GetFullPath(path);
@@ -130,6 +133,10 @@ sealed class App : Application
             }
             var window = new Dashboard(new SensorStore(database, readOnly: check || Program.Database != null), prefs, check);
             if (Program.StartComparison) window.CompareCpu();
+            // Run outside Velopack's time-limited installation callbacks. This
+            // also works when the previous desktop predates service updates.
+            if (!check && Program.RestartedAfterUpdate)
+                Dispatcher.UIThread.Post(async () => await window.FinishSensorUpdate(), DispatcherPriority.Normal);
             if (Environment.GetCommandLineArgs() is [_, "--show-power-limits"])
                 Dispatcher.UIThread.Post(window.OpenLimits, DispatcherPriority.ApplicationIdle);
             // The desktop lifetime automatically shows MainWindow on startup.

@@ -9,7 +9,7 @@ namespace StabilityChecker.Desktop;
 // settings, paths or executable content from the desktop.
 sealed class SensorConnection : IDisposable
 {
-    const string Key = @"SYSTEM\CurrentControlSet\Services\StabilityCheckerSensors";
+    internal const string Key = @"SYSTEM\CurrentControlSet\Services\StabilityCheckerSensors";
     internal static bool Installed
     {
         get
