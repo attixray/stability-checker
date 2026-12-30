@@ -37,7 +37,14 @@ sealed class SensorFrame
     internal bool Complete => Chips.Any(c => c.SuperIo) && Chips.Where(c => c.SuperIo).All(c =>
         c.Sensors.Any(s => s.Value.HasValue));
 
-    internal void Collect(IEnumerable<IHardware> devices)
+    internal void Collect(IEnumerable<IHardware> devices, CpuTelemetry? telemetry = null)
+    {
+        var limits = new CpuTelemetry.Limits();
+        Collect(devices, telemetry, limits);
+        limits.Export(Values);
+    }
+
+    void Collect(IEnumerable<IHardware> devices, CpuTelemetry? telemetry, CpuTelemetry.Limits limits)
     {
         foreach (var device in devices)
         {
@@ -64,6 +71,7 @@ sealed class SensorFrame
                     foreach (var sensor in device.Sensors)
                     {
                         if (sensor.Value is not float value || !float.IsFinite(value)) continue;
+                        if (sensor.SensorType == SensorType.Clock) CpuTelemetry.AddClock(Values, sensor.Name, value);
                         string? key = sensor.SensorType switch
                         {
                             SensorType.Temperature when sensor.Name == "CPU Package" || sensor.Name.Contains("Tctl") => "CPU_Package_C",
@@ -74,10 +82,11 @@ sealed class SensorFrame
                         };
                         if (key != null) Values.TryAdd(key, value);
                     }
+                    telemetry?.Sample(device, limits);
                 }
             }
             catch (Exception ex) { Notes.Add($"{device.HardwareType} read error: {ex.GetType().Name}"); }
-            try { Collect(device.SubHardware); }
+            try { Collect(device.SubHardware, telemetry, limits); }
             catch (Exception ex) { Notes.Add($"{device.HardwareType} discovery error: {ex.GetType().Name}"); }
         }
     }
@@ -106,6 +115,7 @@ sealed class SensorSource : IDisposable
 {
     ThinkPadReader? thinkPad;
     readonly Computer sensors = new() { IsCpuEnabled = true };
+    readonly CpuTelemetry telemetry = new();
     readonly BoardDiscovery discovery = new(Environment.TickCount64);
     string? openError, lpc;
 
@@ -131,7 +141,7 @@ sealed class SensorSource : IDisposable
     internal SensorFrame Read()
     {
         var frame = new SensorFrame();
-        frame.Collect(sensors.Hardware);
+        frame.Collect(sensors.Hardware, telemetry);
         if (openError != null) frame.Notes.Add($"Board initialization error: {openError}");
         if (thinkPad != null)
             thinkPad.Sample(frame.Values, frame.Notes.Add);
@@ -161,6 +171,7 @@ sealed class SensorSource : IDisposable
     public void Dispose()
     {
         thinkPad?.Dispose();
+        telemetry.Dispose();
         sensors.Close();
     }
 }

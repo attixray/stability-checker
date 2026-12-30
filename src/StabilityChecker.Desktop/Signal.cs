@@ -16,7 +16,14 @@ sealed record Signal(string Key, Metric Metric, int Index = -1)
     internal static readonly Signal GpuFan = new("GPU_fan_RPM", new("GPU fan", "RPM", "fan", "#80D1FF", 1600, 2600), 7);
     internal static readonly Signal Load = new("CPU_load_pct", new("CPU usage", "%", "usage", "#BEC3CB", 0, 100), 8);
     internal static readonly Signal GpuPower = new("GPU_Power_W", new("GPU power", "W", "bolt", "#BA8CFF", 0, 150));
-    internal static readonly Signal[] Fixed = [Heat, Power, Gpu, CoreV, V12, V5, V33, GpuFan, Load];
+    internal static readonly Signal Clock = new(CpuTelemetry.Clock, new("CPU clock", "GHz", "pulse", "#55DBA0", 0, 6, 2), 9);
+    internal static readonly Signal[] Throttles =
+    [
+        new(CpuTelemetry.Thermal, new("Thermal throttling", "", "thermo", "#FF5268", 0, 1), 10),
+        new(CpuTelemetry.Power, new("Power limit", "", "bolt", "#FFC44D", 0, 1), 11),
+        new(CpuTelemetry.Current, new("Current limit", "", "pulse", "#B88AFF", 0, 1), 12)
+    ];
+    internal static readonly Signal[] Fixed = [Heat, Power, Gpu, CoreV, V12, V5, V33, GpuFan, Load, Clock, .. Throttles];
 
     static readonly string[] FanColors = ["#64AEFF", "#458CEB", "#598BD9", "#6BB9FF", "#818CFF", "#76A1D0"];
     internal bool IsFan => Index < 0 && Metric.Unit == "RPM";

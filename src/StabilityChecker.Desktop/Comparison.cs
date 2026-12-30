@@ -51,7 +51,8 @@ sealed partial class Dashboard
     Control Comparison()
     {
         Signal[] channels = selection.Channels.ToArray();
-        var plot = new ComparisonPlot(data, channels, minutes, () => pinned, Seek) { Candles = candleMode };
+        var plot = new ComparisonPlot(data, channels, minutes, () => pinned, Seek)
+            { Candles = candleMode, ThrottleMask = VisibleThrottles };
         // Show the top layer first without reversing the painter's order.
         var readings = channels.Reverse().ToArray();
         var heading = H(9, UI.Icon("pulse", 20, Ink), Text("Compare", 16, Fg, 600),
@@ -96,7 +97,7 @@ sealed partial class Dashboard
             Content = rows, AllowAutoHide = false, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
         var legend = Box(Row("38,*", caption, list), Card, 9, Line);
-        return Col("2.14*,14,*", chart, new Border(), legend);
+        return Col("*,14,256", chart, new Border(), legend);
     }
 }
 
@@ -109,6 +110,7 @@ sealed class ComparisonPlot : Control
     readonly Func<int?> pin;
     double? hoverX;
     internal CandleBody? Candles { get; init; }
+    internal int ThrottleMask { get; init; }
     public Action? HoverChanged { get; set; }
     public int? HoverSlot
     {
@@ -155,6 +157,8 @@ sealed class ComparisonPlot : Control
         }
         if (count == 0) { Empty("Waiting for readings"); return; }
         int first = end - count + 1;
+        double axis = bottom;
+        bottom = ThrottleBands.Draw(dc, data, first, count, ThrottleMask, Inset, Inset + width, axis);
         double X(int i) => count == 1 ? Bounds.Width / 2 : Inset + width * i / (count - 1);
         int ticks = Math.Min(6, count - 1);
         for (int j = 0; j <= ticks; j++)
@@ -163,7 +167,7 @@ sealed class ComparisonPlot : Control
             double x = X(i);
             var label = Label(data.Time(first + i), Sub, 11.5);
             dc.DrawLine(new Pen(B(Line)), new(x, top), new(x, bottom));
-            dc.DrawText(label, new(x - label.Width / 2, bottom + 8));
+            dc.DrawText(label, new(x - label.Width / 2, axis + 8));
         }
 
         if (Candles is { } mode)

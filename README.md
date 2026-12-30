@@ -6,14 +6,16 @@ Stability Checker records Windows hardware readings in a size-limited database s
 
 ![Default five-minute view with CPU temperature, usage and power overlaid above the recording timeline and voltage readings](docs/images/overview.png)
 
-*The setup preview shows 1.0.23. Dashboard screenshots use simulated readings from 1.0.20.*
+*Screenshots show Stability Checker 1.0.24 with simulated sensor readings.*
 
 ## First recording
 
 1. Run `StabilityChecker-win-Setup.exe`. The app installs for your Windows account and includes the .NET runtime. The app and installer are unsigned.
 2. Select **Install sensor service** for automatic sensor access after each restart. Setup selects **Install PawnIO sensor driver** when required. Approve the driver and service prompts during setup. You can also install PawnIO alone and choose **Enable sensors** on first launch or in **Settings** for one session. The [CPU power service](#optional-windows-service) is a separate option.
-3. Turn on **Start at sign-in** and leave **When closing → Hide to tray** selected. The dashboard starts in the notification area after you sign in. Click its icon to reopen it. The built-in recorder runs while the app is open or in the tray. With the sensor service installed, the built-in recorder reconnects automatically.
+3. Turn on **Start at sign-in** and leave **When closing → Hide to tray** selected. Click the notification area icon to open **Quick view** even when the dashboard is hidden. Choose **Open Stability Checker** for the full dashboard. The built-in recorder runs while the app is open or in the tray. With the sensor service installed, the built-in recorder reconnects automatically.
 4. After a reboot, drag left to **Before restart** on the timeline or use **Current session → Before restart**. This view becomes available once a recording exists from the previous boot. It can contain readings from a normal shutdown or an unexpected restart.
+
+![Standalone Quick view with live CPU temperature and power, hourly extremes and tray actions](docs/images/quick-view.png)
 
 ## Notebook monitoring
 
@@ -52,6 +54,18 @@ Silent setup (`--silent`) and in-app updates install the desktop only. Desktop u
 
 **CPU usage** shows the percentage of processor time in use across all logical processors. The recorder samples it about once a second and exports it as `CPU_load_pct`.
 
+**CPU clock** shows the highest reported core clock in each sample, in GHz. Click the card after the fan to plot it. The value excludes bus and effective clocks.
+
+On supported Intel CPUs, the sensor reader checks the [live thermal, power and current limit flags](https://cdrdv2-public.intel.com/874253/335592-090-sdm-vol-4.pdf#page=32) on each physical core. To use this feature with an older sensor service, rerun setup and select **Update sensor service**. The CPU power service is independent.
+
+- Three thin strips above the time labels mark thermal (red), power (amber) and current (violet) limits. Click **Thermal**, **Power** or **Current** beside the timeline to hide or show that strip. Recording continues while hidden. Both line and candle charts use the original sample times.
+- Under **Processors**, **On** means at least one core reported that limit. **Off** requires a complete reading. A dash means unavailable. **Average** is the percentage of valid samples marked **On**.
+- CSV columns are `CPU_Clock_GHz`, `CPU_Thermal_Throttle`, `CPU_Power_Throttle` and `CPU_Current_Throttle`. Limit flags are 1 or 0. Missing readings stay blank. Events between samples can be missed. The reader leaves latched hardware logs and power settings untouched.
+
+![CPU clock during simultaneous thermal, power and current limits with three colored bands above the time axis](docs/images/throttling.png)
+
+### Select and compare traces
+
 1. Click **CPU temperature**. Hold **Ctrl** and click **CPU power** and **CPU usage** to overlay all three. You can also Ctrl+click a sensor name in the table to add a voltage or fan speed.
 2. Hover over the chart to read all selected values at the same second. Click to pin that time. The translucent lines share the time axis and use independent vertical scales. Compare the timing of changes and use **Readings** for the values in their original units.
 3. The last sensor you enable appears on top of the chart and first in **Readings**. Ctrl+click a selected sensor twice to bring it to the front.
@@ -59,9 +73,9 @@ Silent setup (`--silent`) and in-app updates install the desktop only. Desktop u
 
 ![One-hour comparison with CPU usage on top of power and temperature](docs/images/compare.png)
 
-The overview uses orange for CPU temperature, cyan for CPU power, gray for total CPU usage, magenta for GPU temperature and blue for fan speed. The +12 V trace is purple. The small blue and red dots still mark minimum and maximum readings.
+The overview uses orange for CPU temperature, cyan for CPU power, gray for total CPU usage, magenta for GPU temperature, blue for fan speed and green for CPU clock. The +12 V trace is purple. The small blue and red dots mark minimum and maximum readings.
 
-![Five synchronized readings with matching card borders, lines and values](docs/images/compare-all.png)
+![Six synchronized readings with matching card borders, lines and values](docs/images/compare-all.png)
 
 ## Read a candle chart
 
@@ -99,7 +113,7 @@ Drag the **Timeline** handle below the chart or click a point on the graph. When
 
 In **Min & Max**, select **5 min**, **15 min** or **60 min**. Blue dots mark the lowest reading and red dots mark the highest. Select a value or its timestamp to locate the first occurrence on the chart. Missing measurements appear as gaps and are excluded from calculations. Long gaps are shown as breaks. The raw CSV includes all retained measurements for the selected boot, regardless of chart zoom.
 
-![Min and Max view with timestamps for the lowest and highest values across twelve sensors](docs/images/ranges.png)
+![Min and Max view with timestamps for the lowest and highest values across sixteen sensors](docs/images/ranges.png)
 
 | Action | What to look for |
 | --- | --- |
@@ -174,7 +188,7 @@ dotnet run --project src/StabilityChecker.Desktop -c Release --no-build
 To run the checks and build the Windows installer and update feed, use a fresh version number for each release. The packaging script compiles a small WPF setup wizard with the .NET Framework compiler included with Windows. The wizard embeds the Velopack desktop installer and the self-contained Windows service payload.
 
 ```powershell
-./scripts/Pack.ps1 -Version 1.0.23
+./scripts/Pack.ps1 -Version 1.0.24
 ```
 
 Publish the three files from `artifacts/releases/<version>/` together in the same GitHub release. Users only need the setup EXE. Velopack reads `releases.win.json` and downloads the matching full `.nupkg` for in-app updates.

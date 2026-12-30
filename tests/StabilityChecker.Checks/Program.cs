@@ -65,6 +65,29 @@ using (var writer = SensorStore.Open(dbpath, false))
     var cleared = source.Poll(3, bounded.Frames[^1].Ms, 2);
     Assert(cleared.Reset && cleared.Frames.Length == 0 && cleared.Before?.Length == 6, "Truncated current session");
     Console.WriteLine("OK  Two sessions, timestamp offsets, gaps, real zeros, WAL refresh, ties, CSV and boot rollover");
+    foreach (int i in new[] { 0, 1, 2, 4, 5, 6 }) Insert(writer, 3, 21000 + i, 50);
+    q.CommandText = """
+        UPDATE samples SET data = json_set(data, '$.CPU_Clock_GHz', 5.25, '$.CPU_Thermal_Throttle', 1,
+            '$.CPU_Power_Throttle', 1, '$.CPU_Current_Throttle', 2)
+        WHERE boot=3 AND t BETWEEN $first AND $last
+        """;
+    q.Parameters.AddWithValue("$first", start + 21001000);
+    q.Parameters.AddWithValue("$last", start + 21004000);
+    q.ExecuteNonQuery();
+    var session = new Samples(false);
+    session.Replace(3, source.Poll(-1, 0, -1).Frames);
+    var thermal = Signal.Throttles[0];
+    Assert(session.ThrottleMask == 3 && session.Table(2).Contains(thermal) &&
+        double.IsNaN(session.Get(thermal, session.First)) && session.Window(Signal.Clock).Stats.Mean == 5.25,
+        "Legacy samples and invalid binary values remain unknown");
+    Assert(ThrottleBands.Runs(session, thermal, session.First, session.Count).SequenceEqual([(1, 2), (4, 4)]) &&
+        ThrottleBands.Runs(session, Signal.Throttles[1], session.First + 2, 2).SequenceEqual([(0, 0)]) &&
+        thermal.Metric.Average(.125) == "12.5%" && session.Export().Contains("CPU_Clock_GHz,CPU_Thermal_Throttle"),
+        "Throttle lanes track gaps and viewport edges, duty cycle and CSV");
+    session.TrimBefore(session.LastMs);
+    Assert(session.ThrottleMask == 0, "Expired samples release lanes");
+    q.CommandText = "DELETE FROM samples WHERE boot=3"; q.ExecuteNonQuery();
+    Console.WriteLine("OK  Throttle history, simultaneous lanes, gaps, trimming and CSV");
 }
 // The same sparse recording must look identical live and after reopening.
 using (var writer = SensorStore.Open(dbpath, false))

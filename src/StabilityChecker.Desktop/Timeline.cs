@@ -117,8 +117,37 @@ sealed partial class Dashboard
         var live = Tap(Box(H(6, Dot(Good, 7), Text("Live", 12.5, Fg, 600)).Middle(),
             radius: 5, border: Line), GoLive, "Return to the latest readings in the current session");
         live.Width = 64; live.Height = 30; live.VerticalAlignment = VerticalAlignment.Center;
+        var actions = H(10);
+        if (data.ThrottleMask != 0)
+        {
+            var bands = H(2);
+            string[] labels = ["Thermal", "Power", "Current"];
+            for (int i = 0; i < Signal.Throttles.Length; i++)
+            {
+                int bit = 1 << i;
+                if ((data.ThrottleMask & bit) == 0) continue;
+                var signal = Signal.Throttles[i];
+                bool enabled = (VisibleThrottles & bit) != 0;
+                var color = Tone(signal.Metric.Color);
+                var dash = Box(fill: enabled ? color : Quiet, radius: 1);
+                dash.Width = 13; dash.Height = 3; dash.VerticalAlignment = VerticalAlignment.Center;
+                var label = Text(labels[i], 12, enabled ? Fg : Quiet, 500);
+                var toggle = Tap(Box(H(5, dash, label), radius: 4, pad: new(5, 4)), () =>
+                {
+                    hiddenThrottleMask ^= bit;
+                    Remember();
+                    Rebuild();
+                }, $"{(enabled ? "Hide" : "Show")} CPU {labels[i].ToLowerInvariant()} throttling above the time axis. Recording continues.");
+                Update(() => label.Foreground = B(enabled && data.Get(signal, CursorSlot) == 1 ? color : enabled ? Fg : Quiet));
+                bands.Children.Add(toggle);
+            }
+            actions.Children.Add(bands);
+            actions.Children.Add(Rule(true));
+        }
+        actions.Children.Add(stepper);
+        actions.Children.Add(live);
         return Box(Col("Auto,*,Auto", H(10, UI.Icon("history", 17, Ink), Text("Timeline", 13, Fg, 600),
-            Rule(true)), slider.Pad(10), H(10, stepper, live)).Pad(14), Card, 8, Line);
+            Rule(true)), slider.Pad(10), actions).Pad(14), Card, 8, Line);
     }
 }
 
@@ -199,7 +228,8 @@ sealed class TimeTrack : Control
             var range = Label(session.Count == 0 ? "Waiting for data" :
                 $"{session.Time(session.First)} – {sessions[^1].Time(sessions[^1].Now)}", Sub, 11.5);
             dc.DrawText(title, new(left, y - 25));
-            dc.DrawText(range, new(left + span - range.Width, y - 25));
+            if (title.Width + range.Width + 10 <= span)
+                dc.DrawText(range, new(left + span - range.Width, y - 25));
             dc.DrawRectangle(B(active ? Line : Tint(Quiet, 130)), null, new Rect(left, y - 2, span, 4), 2, 2);
             if (active && x > left)
                 dc.DrawRectangle(B(Tint(Accent, 175)), null, new Rect(left, y - 2, x - left, 4), 2, 2);

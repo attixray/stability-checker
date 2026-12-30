@@ -30,6 +30,8 @@ sealed partial class Dashboard : Window
     Signal fanCard = Signal.Fan;
     int minutes = 60, group;
     int? pinned;
+    int hiddenThrottleMask;
+    int VisibleThrottles => data.ThrottleMask & ~hiddenThrottleMask;
 
     string panel = "", notice = "";
     DateTime noticeUntil;
@@ -39,6 +41,7 @@ sealed partial class Dashboard : Window
         recordings = new(previous, current);
         initialPrefs = prefs;
         sensorOfferSeen = prefs.SensorOfferSeen;
+        hiddenThrottleMask = prefs.HiddenThrottleMask;
         if (!render && prefs.SavedLimits is { Valid: true } saved) savedTargets = saved;
         var initialChart = renderOnly ? ChartPreferences.FirstRun : prefs.Chart ?? ChartPreferences.FirstRun;
         (candleMode, preferredBody, minutes) = initialChart.Restore(selection);
@@ -68,7 +71,7 @@ sealed partial class Dashboard : Window
         };
         timer.Tick += (_, _) => Refresh();
         Opened += (_, _) => StartMonitoring();
-        Closed += (_, _) => { disposed = true; timer.Stop(); tray?.Dispose(); store.Dispose(); };
+        Closed += (_, _) => { disposed = true; timer.Stop(); quickView?.Close(); tray?.Dispose(); store.Dispose(); };
         Rebuild();
     }
     internal void StartMonitoring()
@@ -146,6 +149,7 @@ sealed partial class Dashboard : Window
         {
             Light = Light, Accent = Accent, CloseToTray = closeToTray, Database = customFile,
             SensorOfferSeen = sensorOfferSeen,
+            HiddenThrottleMask = hiddenThrottleMask,
             SavedLimits = savedTargets,
             Chart = ChartPreferences.Capture(selection, candleMode.HasValue, preferredBody, minutes)
         };
@@ -285,7 +289,7 @@ sealed partial class Dashboard : Window
             Changing(() => data.Time(CursorSlot), 12, Sub));
         status.Tip(store.Database);
         var notes = Changing(() => notice != "" ? notice : problem != "" ? problem : (!store.External && MissingBoard ? "Check sensor access in Settings" : ""), 12, problem == "" ? Sub : Hot, 500).Middle();
-        var tr = Tap(Box(H(7, UI.Icon("tray", 16), Text("Quick view", 12, Sub, 500)), radius: 5, pad: new(7, 5)), () => Toggle("tray"), "Show compact CPU readings");
+        var tr = Tap(Box(H(7, UI.Icon("tray", 16), Text("Quick view", 12, Sub, 500)), radius: 5, pad: new(7, 5)), () => OpenQuickView(fromTray: false), "Show compact CPU readings");
         var min = Tap(Box(H(7, UI.Icon("down", 14), Text("Hide to tray", 12, Sub, 500)), radius: 5, pad: new(7, 5)), HideToTray, "Hide this window and keep Stability Checker in the notification area");
         if (pending != null)
             return Col("Auto,*,Auto", status, Tap(Box(Text("Update available", 12, Ink, 600), radius: 5, pad: new(8, 4)).Middle(), () => Toggle("settings")), H(8, tr, Rule(true), min)).Pad(18);
@@ -301,9 +305,9 @@ sealed partial class Dashboard : Window
     Control Overview()
     {
         fanCard = data.FanCard;
-        var cards = Col("*,9,*,9,*,9,*,9,*", MetricCard(Signal.Heat), new Border(),
+        var cards = Col("*,9,*,9,*,9,*,9,*,9,*", MetricCard(Signal.Heat), new Border(),
             MetricCard(Signal.Power), new Border(), MetricCard(Signal.Load), new Border(),
-            MetricCard(Signal.Gpu), new Border(), MetricCard(fanCard));
+            MetricCard(Signal.Gpu), new Border(), MetricCard(fanCard), new Border(), MetricCard(Signal.Clock));
         var graphRow = selection.Channels.Count > 1 ? Comparison() : Col("2.14*,14,*", Chart(), new Border(), Activity());
         var result = Row("120,10,*,8,44,8,0.90*", cards, new Border(), graphRow, new Border(), Timeline(), new Border(), Table());
         result.RowDefinitions[6].MaxHeight = 212;
@@ -314,23 +318,23 @@ sealed partial class Dashboard : Window
         var m = s.Metric;
         string color = Tone(m.Color);
         bool active = selection.Channels.Contains(s);
-        var currentNumber = Changing(() => m.Number(data.Get(s, CursorSlot)), s.IsFan ? 25 : 28, Fg, 600);
+        var currentNumber = Changing(() => m.Number(data.Get(s, CursorSlot)), s.IsFan || s == Signal.Clock ? 23 : 26, Fg, 600);
         var unit = Text(m.Unit, 13, Sub, 500); unit.Margin = new(0, 8, 0, 0);
         var spark = new TracePlot(data, s, spark: true) { Height = 39, VerticalAlignment = VerticalAlignment.Center };
         Update(spark.InvalidateVisual);
         Control CardValue(bool min)
         {
             var c = min ? MinColor : MaxColor;
-            return Col("Auto,*", H(4, Dot(c, 6), Text(min ? "Min" : "Max", 11.5, Sub),
-                Changing(() => m.Format(min ? data.Window(s).Stats.Min : data.Window(s).Stats.Max), 11.5, Fg, 600)),
-                Changing(() => min ? data.MinTime(data.Window(s).Stats) : data.MaxTime(data.Window(s).Stats), 11.5, Sub).Right());
+            return Col("Auto,*", H(3, Dot(c, 6), Text(min ? "Min" : "Max", 11, Sub),
+                Changing(() => m.Format(min ? data.Window(s).Stats.Min : data.Window(s).Stats.Max), 11, Fg, 600)),
+                Changing(() => min ? data.MinTime(data.Window(s).Stats) : data.MaxTime(data.Window(s).Stats), 11, Sub).Right());
         }
         var card = Row("21,*,18,18",
-            H(8, UI.Icon(m.Icon, 18, color), Text(m.Name, 13.5, active ? Fg : Sub, 600)),
+            H(6, UI.Icon(m.Icon, 16, color), Text(s.IsFan ? m.Name.Split(" · ")[0] : m.Name, 13, active ? Fg : Sub, 600)),
             Col("Auto,7,*", H(4, currentNumber, unit), new Border(), spark),
             CardValue(true), CardValue(false));
         var box = Box(card, active ? Tint(color, Light ? (byte)18 : (byte)22) : Card, 9,
-            active ? color : Line, new(10, 11, 10, 10));
+            active ? color : Line, new(7, 11, 7, 10));
         return SensorTarget(box, s, active ? Tint(color, 42) : Hover);
     }
     Control Segments(string[] items, int active, Action<int> change, double padding = 11)
@@ -391,7 +395,9 @@ sealed partial class Dashboard : Window
     Control Chart()
     {
         var m = selected.Metric;
-        var plot = new TracePlot(data, selected, minutes, false, () => pinned, Seek) { Candles = candleMode }; Update(plot.InvalidateVisual);
+        var plot = new TracePlot(data, selected, minutes, false, () => pinned, Seek)
+            { Candles = candleMode, ThrottleMask = VisibleThrottles };
+        Update(plot.InvalidateVisual);
         var header = H(9, UI.Icon("pulse", 20, Tone(m.Color)), Text(m.Name, m.Name.Length > 20 ? 14 : 16, Fg, 600));
         if (selected.Estimated)
             header.Children.Add(Box(Text("EST", 10, Sub, 600), Hover, 4, Line, new(5, 1)).Tip("Estimated voltage from a board sensor"));
@@ -406,7 +412,7 @@ sealed partial class Dashboard : Window
                 Changing(() => min ? data.MinTime(stat) : data.MaxTime(stat), 11.5, Sub));
         }
         var summary = H(12, ChartExtreme(true), ChartExtreme(false),
-            H(5, Text("Avg", 12, Quiet), Changing(() => m.Format(stat.Mean), 12, Fg, 600)));
+            H(5, Text("Avg", 12, Quiet), Changing(() => m.Average(stat.Mean), 12, Fg, 600)));
         var key = H(7, Box(fill: Tint("#F7B54D", 105), radius: 1).Middle(), Changing(() => string.Format("{0} missing", data.Viewport(minutes, pinned).Count - stat.Count), 12, Sub));
         key.Children[0].Width = 9; key.Children[0].Height = 11;
         Update(() => key.IsVisible = stat.Count < data.Viewport(minutes, pinned).Count);
@@ -478,7 +484,7 @@ sealed partial class Dashboard : Window
             if (s.IsBattery && m.Unit == "W") label.Tip("Positive power charges the battery. Negative power discharges it.");
             if (s.Estimated) label.Children.Add(Box(Text("EST", 9.5, Sub, 600), Hover, 4, Line, new(5, 1)).Tip("Estimated from a board sensor. Not a calibrated PSU measurement."));
             var cells = Col(cols, label, spark, Changing(() => m.Format(data.Get(s, CursorSlot)), 13, Fg, 600).Right(),
-                Changing(() => m.Format(data.Window(s).Stats.Mean), 13, Sub).Right(),
+                Changing(() => m.Average(data.Window(s).Stats.Mean), 13, Sub).Right(),
                 ExtremeCell(s, () => data.Window(s).Stats, true, 60, true),
                 ExtremeCell(s, () => data.Window(s).Stats, false, 60, true));
             items.Add(Rule());

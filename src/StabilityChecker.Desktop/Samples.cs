@@ -6,6 +6,8 @@ record Metric(string Name, string Unit, string Icon, string Color, double Low, d
 {
     public string Number(double n) => double.IsNaN(n) ? "—" : Unit.Length == 0 ? (n >= .5 ? "On" : "Off") : n.ToString(Decimals == 0 ? "#,0" : "F" + Decimals, CultureInfo.InvariantCulture);
     public string Format(double n) => Number(n) + (double.IsNaN(n) || Unit.Length == 0 ? "" : " " + Unit);
+    public string Average(double n) => Unit.Length == 0 && double.IsFinite(n)
+        ? (100 * n).ToString("0.##", CultureInfo.InvariantCulture) + "%" : Format(n);
 }
 record Incident(int Second, string Title, string Detail, string Icon, string Color, Signal Channel);
 record Stat(double Min, double Mean, double Max, int Count, int MinAge, int MaxAge);
@@ -20,7 +22,9 @@ sealed class Samples(bool prior)
 {
     public readonly bool Prior = prior;
     public static readonly string[] Keys = Signal.Fixed.Select(s => s.Key).ToArray();
-    public static readonly Signal[] Cards = [Signal.Heat, Signal.Power, Signal.Load, Signal.Gpu, Signal.Fan];
+    public static readonly Signal[] Cards = [Signal.Heat, Signal.Power, Signal.Load, Signal.Gpu, Signal.Fan, Signal.Clock];
+    readonly int[] throttleCounts = new int[Signal.Throttles.Length];
+    internal int ThrottleMask { get; private set; }
     readonly Dictionary<Signal, int> boardCounts = [];
     internal int ChannelRevision { get; private set; }
     Signal[]? cooling, batteries;
@@ -32,14 +36,23 @@ sealed class Samples(bool prior)
         1 => cooling ??= [.. boardCounts.Keys.Where(s => !s.IsBattery && s != Signal.GpuPower).OrderByDescending(s => s.IsFan)
             .ThenBy(s => s.Key, ChannelOrder), Signal.GpuFan],
         3 => batteries ??= boardCounts.Keys.Where(s => s.IsBattery).OrderBy(s => s.Key, ChannelOrder).ToArray(),
-        _ => boardCounts.ContainsKey(Signal.GpuPower) ? [Signal.Heat, Signal.Power, Signal.Load, Signal.Gpu, Signal.GpuPower]
-            : [Signal.Heat, Signal.Power, Signal.Load, Signal.Gpu]
+        _ => [Signal.Heat, Signal.Power, Signal.Load, Signal.Clock, .. Signal.Throttles, Signal.Gpu,
+            .. boardCounts.Keys.Where(s => s == Signal.GpuPower)]
     };
 
     internal Signal FanCard => Table(1).FirstOrDefault(s => s.IsFan && Window(s).Stats.Count > 0, Signal.NoFan);
 
     void TrackChannels(Reading row, int delta)
     {
+        int previous = ThrottleMask;
+        for (int i = 0; i < throttleCounts.Length; i++)
+        {
+            if (!double.IsFinite(row.Value(Signal.Throttles[i]))) continue;
+            throttleCounts[i] += delta;
+            if (throttleCounts[i] > 0) ThrottleMask |= 1 << i;
+            else ThrottleMask &= ~(1 << i);
+        }
+        if (previous != ThrottleMask) ChannelRevision++;
         if (row.BoardValues == null) return;
         foreach (var channel in row.BoardValues.Keys)
         {
@@ -111,6 +124,8 @@ sealed class Samples(bool prior)
     public void Replace(long boot, IEnumerable<Reading> input)
     {
         boardCounts.Clear();
+        Array.Clear(throttleCounts);
+        ThrottleMask = 0;
         cooling = batteries = null;
         ChannelRevision++;
         Boot = boot; rows.Clear(); cache.Clear(); Now = 0; Append(input);

@@ -26,13 +26,14 @@ sealed partial class Dashboard
             });
             menu.Add(it); return it;
         }
+        Item("Quick view", () => OpenQuickView(fromTray: true));
         Item("Open Stability Checker", ShowMain);
         pauseItem = Item("Pause view", Pause);
-        Item("Settings", () => { ShowMain(); panel = "settings"; Rebuild(); });
+        Item("Settings", ShowSettings);
         menu.Add(new NativeMenuItemSeparator());
-        Item("Exit application", () => { closeToTray = false; Close(); });
+        Item("Exit application", ExitApplication);
         tray = new TrayIcon { Icon = runningIcon, Menu = menu, IsVisible = true };
-        tray.Clicked += (_, _) => Dispatcher.UIThread.Post(ShowMain);
+        tray.Clicked += (_, _) => Dispatcher.UIThread.Post(() => OpenQuickView(fromTray: true));
         Closing += (_, e) =>
         {
             if (powerDialog != null && e.CloseReason == WindowCloseReason.WindowClosing)
@@ -48,13 +49,18 @@ sealed partial class Dashboard
         };
         SetTray();
     }
-    void ShowMain()
+    void ShowMain() => ShowDashboard("");
+    void ShowSettings() => ShowDashboard("settings");
+    void ShowDashboard(string target)
     {
         if (powerDialog != null) { powerDialog.Activate(); return; }
+        quickView?.Close();
+        panel = target;
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-        Activate(); panel = ""; Rebuild();
+        Activate(); Rebuild();
     }
+    void ExitApplication() { closeToTray = false; Close(); }
     void HideToTray()
     {
         if (renderOnly) return;
@@ -63,6 +69,7 @@ sealed partial class Dashboard
     string CurrentStatus() => paused ? "View paused" : problem != "" ? "Disconnected" : !Fresh ? "Waiting for data" : MissingBoard ? "Partial data" : "Live";
     void SetTray()
     {
+        quickView?.RefreshReadings();
         if (tray == null || pauseItem == null) return;
         var img = paused || !Fresh || MissingBoard || problem != "" ? pausedIcon : runningIcon;
         if (!ReferenceEquals(tray.Icon, img)) tray.Icon = img;
@@ -82,12 +89,7 @@ sealed partial class Dashboard
         var outside = Box();
         outside.PointerReleased += (_, e) => { e.Handled = true; panel = ""; Rebuild(); };
         scrim.Children.Add(outside);
-        if (panel == "tray")
-        {
-            var popup = TrayPanel(); popup.HorizontalAlignment = HorizontalAlignment.Right; popup.VerticalAlignment = VerticalAlignment.Bottom; popup.Margin = new(0, 0, 18, 42);
-            scrim.Children.Add(popup);
-        }
-        else if (panel == "sensors")
+        if (panel == "sensors")
         {
             bool installed = Advanced.DriverVersion != null;
             var enable = UI.Button("cpu", installed ? "Enable sensors" : "Install PawnIO", async () =>
@@ -128,27 +130,6 @@ sealed partial class Dashboard
         return scrim;
     }
     Control TinyClose() => Tap(Box(UI.Icon("close", 16), radius: 4, pad: new(6)), () => { panel = ""; Rebuild(); }, "Close");
-    Border TrayPanel()
-    {
-        var header = Col("*,Auto", H(10, Mark(24), Text("Stability Checker", 15, Fg, 600)), TinyClose());
-        Control StatCell(Signal s)
-        {
-            var m = s.Metric;
-            return V(3, Text(s == Signal.Heat ? "CPU temp" : "CPU power", 12, Sub), Changing(() => m.Format(current.Get(s, current.Now)), 22, Fg, 600),
-                H(5, Dot(MinColor, 7), Changing(() => "Min " + m.Format(current.Window(s).Stats.Min), 12, Fg, 500)),
-                H(5, Dot(MaxColor, 7), Changing(() => "Max " + m.Format(current.Window(s).Stats.Max), 12, Fg, 500)));
-        }
-        Control MenuAction(string icon, string label, Action action) => Tap(Box(H(10, UI.Icon(icon, 17), Text(label, 13, Fg, 500)), radius: 5, pad: new(9, 8)), action);
-        var summary = Col("*,1,*", StatCell(Signal.Heat).Middle(), new Border { Width = 1, Background = B(Line) }, StatCell(Signal.Power).Middle());
-        var controls = V(1, MenuAction("window", "Open Stability Checker", () => { page = View.Overview; ShowMain(); }),
-            MenuAction(paused ? "play" : "pause", paused ? "Resume view" : "Pause view", Pause),
-            MenuAction("gear", "Settings", () => Toggle("settings")), Rule().Pad(2, 4),
-            MenuAction("off", "Exit application", () => { closeToTray = false; Close(); }));
-        var p = Box(V(12, header, H(7, Dot(paused || !Fresh || MissingBoard ? "#F4B94E" : Good), Changing(CurrentStatus, 12, Sub)),
-            Box(summary, Bg, 7, Line, new(8, 12)), controls), Card, 12, Line, new(15));
-        p.Width = 320;
-        return p;
-    }
     string info = "";
     bool setupRunning;
     UpdateManager? updater;

@@ -41,6 +41,7 @@ sealed record Settings(bool Light = false, string Accent = "#FF983F", bool Close
     string? Database = null, ChartPreferences? Chart = null, LimitPlan? SavedLimits = null)
 {
     public bool SensorOfferSeen { get; init; }
+    public int HiddenThrottleMask { get; init; }
     // 1.0.13 stored the pair as a startup action. Import only the target values.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LimitPlan? StartupLimits { get; init; }
@@ -282,6 +283,7 @@ sealed class SensorStore : IDisposable
                             if (channels.Count < 4096) channels.Add(key, signal);
                         }
                         if (signal == null) continue;
+                        if (signal.Metric.Unit.Length == 0 && n is not (0 or 1)) continue;
                         if (signal.Index >= 0) values[signal.Index] = n;
                         else (board ??= [])[signal] = n;
                     }

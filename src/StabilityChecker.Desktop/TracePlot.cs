@@ -10,6 +10,7 @@ sealed class TracePlot : Control
     readonly Func<int?>? focus;
     Point? hover;
     internal CandleBody? Candles { get; init; }
+    internal int ThrottleMask { get; init; }
     public TracePlot(Samples source, Signal channel, int minutes = 60, bool spark = false, Func<int?>? focus = null, Action<int>? seek = null)
     {
         data = source; signal = channel; count = minutes * 60; mini = spark; this.focus = focus;
@@ -42,7 +43,7 @@ sealed class TracePlot : Control
         var (index, n, end) = data.Viewport(count / 60, pinned);
         var series = data.Series(signal, index, n);
         var stats = Samples.Summary(series);
-        if (stats.Count == 0)
+        if (stats.Count == 0 && (mini || n == 0 || ThrottleMask == 0))
         {
             if (!mini)
             {
@@ -55,10 +56,13 @@ sealed class TracePlot : Control
         int peakIdx = n - 1 - stats.MaxAge;
         int dipIdx = n - 1 - stats.MinAge;
         double low = mini ? stats.Min : Math.Min(stats.Min, meta.Low), high = mini ? peak : Math.Max(peak, meta.High);
+        if (stats.Count == 0) { low = meta.Low; high = meta.High; }
         if (high - low < .0001) { high += .5; low -= .5; }
         double left = mini ? 5 : 51, right = w - (mini ? 5 : 22);
         double top = mini ? 5 : 12, bottom = h - (mini ? 5 : 29);
         if (bottom < top || right <= left) return;
+        double axis = bottom;
+        if (!mini) bottom = ThrottleBands.Draw(dc, data, end - n + 1, n, ThrottleMask, left, right, axis);
         double X(int i) => n == 1 ? (left + right) / 2 : left + (right - left) * i / (n - 1);
         double Y(double v) => bottom - (bottom - top) * (v - low) / (high - low);
         int TimeAt(int i) => end - n + 1 + i;
@@ -73,7 +77,7 @@ sealed class TracePlot : Control
             var grid = new Pen(B(Line), 1);
             double[] ticks = signal switch
             {
-                _ when signal.Key == "Battery_AC" => [0, 1],
+                _ when meta.Unit.Length == 0 => [0, 1],
                 _ when signal == Signal.Heat => [20, 40, 60, 80, 100],
                 _ when signal == Signal.Gpu => [20, 40, 60, 80],
                 _ when signal == Signal.Power => [0, 75, 150, 225, 300],
@@ -83,7 +87,7 @@ sealed class TracePlot : Control
             foreach (var value in ticks)
             {
                 double y = Math.Round(Y(value)) + .5;
-                DrawText(signal.Key == "Battery_AC" ? meta.Number(value) : value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + (meta.Unit == "°C" ? "°" : meta.Unit == "%" ? "%" : ""), left - 10, y, Quiet, 11.5, 1);
+                DrawText(meta.Unit.Length == 0 ? meta.Number(value) : value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + (meta.Unit == "°C" ? "°" : meta.Unit == "%" ? "%" : ""), left - 10, y, Quiet, 11.5, 1);
                 dc.DrawLine(grid, new(left, y), new(right, y));
             }
             int timeTicks = Math.Min(6, n - 1);
@@ -92,7 +96,12 @@ sealed class TracePlot : Control
                 int idx = timeTicks == 0 ? 0 : (n - 1) * j / timeTicks;
                 double x = Math.Round(X(idx)) + .5;
                 if (j > 0 && j < timeTicks) dc.DrawLine(new Pen(B(Tint(Quiet, 28)), 1), new(x, top), new(x, bottom));
-                DrawText(data.Time(TimeAt(idx)), x, bottom + 17, Sub, 11.5, .5);
+                DrawText(data.Time(TimeAt(idx)), x, axis + 17, Sub, 11.5, .5);
+            }
+            if (stats.Count == 0)
+            {
+                DrawText("No readings for this sensor in this interval", w / 2, h / 2, Sub, 13, .5);
+                return;
             }
             if (signal == Signal.Heat)
             {

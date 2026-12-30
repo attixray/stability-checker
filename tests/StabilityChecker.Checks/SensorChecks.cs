@@ -20,6 +20,41 @@ static class SensorChecks
         const string v12 = "Rail_12V_est_V", v5 = "Rail_5V_est_V", v33 = "Rail_3V3_est_V";
         static void Assert(bool passed, string name) { if (!passed) throw new InvalidOperationException(name); }
 
+        CheckCpuTelemetry();
+
+        static void CheckCpuTelemetry()
+        {
+            var readings = new Dictionary<string, double>();
+            foreach (var (name, value) in new (string, double)[] {
+                ("CPU Core #1", 4100), ("P-Core #2", 5200), ("E-Core #7", 3900), ("Core #4", 4300),
+                ("P-Core #3", double.PositiveInfinity), ("Bus Speed", 9999), ("Core #4 (Effective)", 9000) })
+                CpuTelemetry.AddClock(readings, name, value);
+            Assert(readings[CpuTelemetry.Clock] == 5.2 && Samples.Cards[^1] == Signal.Clock, "Highest core clock in GHz");
+            const uint tm = 1u << 22, features = 0x91, valid = 1u << 31;
+            var limits = new CpuTelemetry.Limits();
+            limits.Export(readings);
+            Assert(readings.Count == 1, "Unsupported CPUs have no throttle flags");
+            limits.Add(tm, features, valid | 0x2802);
+            limits.Export(readings);
+            Assert(Signal.Throttles.All(s => readings[s.Key] == 0), "Sticky logs are not live limit flags");
+            limits.Add(tm, features, valid | 1);
+            limits.Add(tm, features, valid | 0x1400);
+            limits.Export(readings);
+            Assert(Signal.Throttles.All(s => readings[s.Key] == 1), "Simultaneous limits across cores");
+            limits = new CpuTelemetry.Limits();
+            readings.Clear();
+            limits.Add(tm, 1, valid | 0x1401);
+            limits.Export(readings);
+            Assert(readings.Count == 1 && readings[CpuTelemetry.Thermal] == 1, "CPUID feature gates");
+            limits = new CpuTelemetry.Limits();
+            readings.Clear();
+            limits.Add(tm, features, 0);
+            limits.Add(tm, features, valid | 0x400);
+            limits.Export(readings);
+            Assert(readings.Count == 1 && readings[CpuTelemetry.Power] == 1, "Partial reads only prove active flags");
+            Console.WriteLine("OK  Core clocks, per-core limit status, unsupported and invalid MSR samples");
+        }
+
         var folder = Path.Combine(AppContext.BaseDirectory, "Profiles");
         var cache = Path.Combine(root, "catalog-test.json");
         var catalog = ProfileFiles.Load(folder, cache);
