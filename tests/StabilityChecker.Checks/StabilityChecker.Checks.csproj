@@ -8,6 +8,7 @@
   <ItemGroup>
     <PackageReference Include="Avalonia.Headless" Version="11.3.23" />
     <Compile Include="../../src/StabilityChecker.PowerService/PowerOverride.cs" Link="PowerOverride.cs" />
+    <Compile Include="../../src/StabilityChecker.PowerService/WakeCheck.cs" Link="WakeCheck.cs" />
     <ProjectReference Include="../../src/StabilityChecker.Desktop/StabilityChecker.Desktop.csproj" />
   </ItemGroup>
 </Project>

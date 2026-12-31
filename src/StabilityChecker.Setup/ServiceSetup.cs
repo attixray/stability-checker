@@ -80,7 +80,7 @@ sealed partial class ServiceSetup
             Validate(image);
             if (!existing || restart) Start();
             if (created) Sc("config " + Name + " start= auto");
-            if (sensors) RecordVersion();
+            RecordVersion();
         }
         catch (Exception original)
         {

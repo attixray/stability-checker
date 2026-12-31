@@ -17,6 +17,7 @@ sealed class NativeRecorder : IDisposable
     readonly SystemMeters meters = new();
     readonly BatteryMonitor battery = new();
     readonly SensorConnection connection = new();
+    long nextLimitProbe;
     bool hardware;
     public NativeRecorder(string path)
     {
@@ -79,6 +80,27 @@ sealed class NativeRecorder : IDisposable
         if (fallbackPower.HasValue) readings.TryAdd(Signal.GpuPower.Key, fallbackPower.Value);
     }
 
+    // The power service can also be installed alone, or with an older
+    // sensor service. Bound the fallback so a busy service cannot stall logging.
+    void ReadLimits(Dictionary<string, double> values)
+    {
+        PackageRegister.AddWakeResult(values);
+        if (values.ContainsKey(PackageRegister.PL1) || values.ContainsKey(PackageRegister.PL2) ||
+            Environment.TickCount64 < nextLimitProbe) return;
+        try
+        {
+            nextLimitProbe = Environment.TickCount64 + 5000;
+            if (!CpuRange.Current.Supported) return;
+            using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\StabilityCheckerPower");
+            if (key == null) return;
+            var reply = PowerClient.SendAsync(new(LimitAction.Read), 180).GetAwaiter().GetResult();
+            if (reply.Code < 0) return;
+            PackageRegister.Record(values, reply.Units, reply.Limits);
+            nextLimitProbe = 0;
+        }
+        catch (Exception) { /* A missing read must not turn into the saved targets. */ }
+    }
+
     public void Tick()
     {
         Dictionary<string, double> d = [];
@@ -91,6 +113,7 @@ sealed class NativeRecorder : IDisposable
         }
         connection.Read(d);
         Advanced.Read(d);
+        ReadLimits(d);
         var now = DateTimeOffset.Now;
         string json = JsonSerializer.Serialize(d);
         budget.Write(() => Insert(now, json));

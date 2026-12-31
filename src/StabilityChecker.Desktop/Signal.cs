@@ -23,7 +23,9 @@ sealed record Signal(string Key, Metric Metric, int Index = -1)
         new(CpuTelemetry.Power, new("Power limit", "", "bolt", "#FFC44D", 0, 1), 11),
         new(CpuTelemetry.Current, new("Current limit", "", "pulse", "#B88AFF", 0, 1), 12)
     ];
-    internal static readonly Signal[] Fixed = [Heat, Power, Gpu, CoreV, V12, V5, V33, GpuFan, Load, Clock, .. Throttles];
+    internal static readonly Signal PL1 = new(PackageRegister.PL1, new("PL1 · Sustained", "W", "bolt", "#6BB5FF", 0, 300, 3), 13);
+    internal static readonly Signal PL2 = new(PackageRegister.PL2, new("PL2 · Burst", "W", "bolt", "#F8B560", 0, 300, 3), 14);
+    internal static readonly Signal[] Fixed = [Heat, Power, Gpu, CoreV, V12, V5, V33, GpuFan, Load, Clock, .. Throttles, PL1, PL2];
 
     static readonly string[] FanColors = ["#64AEFF", "#458CEB", "#598BD9", "#6BB9FF", "#818CFF", "#76A1D0"];
     internal bool IsFan => Index < 0 && Metric.Unit == "RPM";

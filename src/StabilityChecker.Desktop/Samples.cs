@@ -4,7 +4,8 @@ namespace StabilityChecker.Desktop;
 
 record Metric(string Name, string Unit, string Icon, string Color, double Low, double High, int Decimals = 0)
 {
-    public string Number(double n) => double.IsNaN(n) ? "—" : Unit.Length == 0 ? (n >= .5 ? "On" : "Off") : n.ToString(Decimals == 0 ? "#,0" : "F" + Decimals, CultureInfo.InvariantCulture);
+    public string Number(double n) => double.IsNaN(n) ? "—" : Unit.Length == 0 ? (n >= .5 ? "On" : "Off") :
+        n.ToString(Decimals == 0 ? "#,0" : Unit == "W" && Decimals == 3 ? "0.###" : "F" + Decimals, CultureInfo.InvariantCulture);
     public string Format(double n) => Number(n) + (double.IsNaN(n) || Unit.Length == 0 ? "" : " " + Unit);
     public string Average(double n) => Unit.Length == 0 && double.IsFinite(n)
         ? (100 * n).ToString("0.##", CultureInfo.InvariantCulture) + "%" : Format(n);
@@ -12,7 +13,7 @@ record Metric(string Name, string Unit, string Icon, string Color, double Low, d
 record Incident(int Second, string Title, string Detail, string Icon, string Color, Signal Channel);
 record Stat(double Min, double Mean, double Max, int Count, int MinAge, int MaxAge);
 sealed record Reading(long Ms, DateTimeOffset Stamp, double[] Values, bool Placeholder = false, long BootId = -1,
-    Dictionary<Signal, double>? BoardValues = null)
+    Dictionary<Signal, double>? BoardValues = null, long WakeResult = 0)
 {
     internal double Value(Signal signal) => signal.Index >= 0 ? Values[signal.Index]
         : BoardValues?.GetValueOrDefault(signal, double.NaN) ?? double.NaN;
@@ -36,7 +37,7 @@ sealed class Samples(bool prior)
         1 => cooling ??= [.. boardCounts.Keys.Where(s => !s.IsBattery && s != Signal.GpuPower).OrderByDescending(s => s.IsFan)
             .ThenBy(s => s.Key, ChannelOrder), Signal.GpuFan],
         3 => batteries ??= boardCounts.Keys.Where(s => s.IsBattery).OrderBy(s => s.Key, ChannelOrder).ToArray(),
-        _ => [Signal.Heat, Signal.Power, Signal.Load, Signal.Clock, .. Signal.Throttles, Signal.Gpu,
+        _ => [Signal.Heat, Signal.Power, Signal.Load, Signal.Clock, Signal.PL1, Signal.PL2, .. Signal.Throttles, Signal.Gpu,
             .. boardCounts.Keys.Where(s => s == Signal.GpuPower)]
     };
 
@@ -270,10 +271,44 @@ sealed class Samples(bool prior)
         if (Count == 0) return [];
         if (Prior) events.Add(new(Now, "Before restart", "Last saved reading", "off", Quiet, Signal.Heat));
         int gapStart = -1, hotStart = -1, powerStart = -1;
+        long lastWake = 0;
+        double lastPL1 = double.NaN, lastPL2 = double.NaN;
         double hot = 0, power = 0;
         for (int i = First; i <= Now + 1; i++)
         {
             double t = Get(Signal.Heat, i), watts = Get(Signal.Power, i);
+            if (i <= Now)
+            {
+                long wake = rows[i - First].WakeResult;
+                var a = Get(Signal.PL1, i);
+                var b = Get(Signal.PL2, i);
+                bool changed = (double.IsFinite(a) && double.IsFinite(lastPL1) && a != lastPL1) ||
+                    (double.IsFinite(b) && double.IsFinite(lastPL2) && b != lastPL2);
+                if (wake > lastWake)
+                {
+                    lastWake = wake;
+                    var status = (WakeStatus)(wake % 10);
+                    var detail = status switch
+                    {
+                        WakeStatus.Matched => "Saved profile already active",
+                        WakeStatus.Reapplied => "Saved profile reapplied and verified",
+                        WakeStatus.Skipped => "Limits left unchanged. Check Windows events.",
+                        _ => "Verification failed. Check Windows events."
+                    };
+                    bool ok = status is WakeStatus.Matched or WakeStatus.Reapplied;
+                    events.Add(new(i, "CPU limits after wake", detail, ok ? "bolt" : "warning",
+                        ok ? Signal.PL1.Metric.Color : "#FBB657", Signal.PL1));
+                }
+                if (changed)
+                {
+                    var channel = a != lastPL1 && double.IsFinite(a) ? Signal.PL1 : Signal.PL2;
+                    events.Add(new(i, "CPU limits changed",
+                        $"PL1 {Signal.PL1.Metric.Format(a)}  ·  PL2 {Signal.PL2.Metric.Format(b)}",
+                        "bolt", channel.Metric.Color, channel));
+                }
+                if (double.IsFinite(a)) lastPL1 = a;
+                if (double.IsFinite(b)) lastPL2 = b;
+            }
             bool gap = i <= Now && !double.IsFinite(t);
             if (gap && gapStart < 0) gapStart = i;
             if (!gap && gapStart >= 0)

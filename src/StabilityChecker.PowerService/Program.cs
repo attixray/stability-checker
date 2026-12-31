@@ -14,6 +14,8 @@ sealed class PowerService : ServiceBase
     NamedPipeServerStream? listener;
     Task? loop;
     readonly bool sensors;
+    readonly object powerGate = new();
+    int wakeGeneration;
 
     static void Main(string[] args)
     {
@@ -27,6 +29,7 @@ sealed class PowerService : ServiceBase
     PowerService(SecurityIdentifier sid, bool sensors)
     {
         this.sensors = sensors;
+        CanHandlePowerEvent = !sensors;
         ServiceName = sensors ? "StabilityCheckerSensors" : "StabilityCheckerPower";
         account = sid;
     }
@@ -129,7 +132,49 @@ sealed class PowerService : ServiceBase
         return LimitRequest.LoadBootProfile() == expected ? LimitReply.ProfileSaved : new(-8);
     }
 
-    static async Task ServeAsync(NamedPipeServerStream pipe, CancellationToken stopping)
+    // ResumeAutomatic also arrives on unattended wakes. The later
+    // ResumeSuspend notification after user input is for the same wake.
+    protected override bool OnPowerEvent(PowerBroadcastStatus status)
+    {
+        if (!sensors && status is PowerBroadcastStatus.Suspend or PowerBroadcastStatus.ResumeAutomatic or PowerBroadcastStatus.ResumeCritical)
+        {
+            int generation = Interlocked.Increment(ref wakeGeneration);
+            if (status != PowerBroadcastStatus.Suspend)
+                _ = CheckAfterWake(generation, stop.Token);
+        }
+        return true;
+    }
+
+    async Task CheckAfterWake(int generation, CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3), token).ConfigureAwait(false);
+            lock (powerGate)
+            {
+                if (token.IsCancellationRequested || generation != Volatile.Read(ref wakeGeneration)) return;
+                var result = WakeCheck.Run(LimitRequest.LoadBootProfile(), PowerHardware.Execute);
+                if (result != null) ReportWake(result);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { ReportWake(new(WakeStatus.Failed, "Check failed: " + ex.GetType().Name)); }
+    }
+
+    static void ReportWake(WakeCheck result)
+    {
+        LogStart("Resume: " + result.Message, result.Status is WakeStatus.Matched or WakeStatus.Reapplied);
+        try
+        {
+            using var parameters = Registry.LocalMachine.CreateSubKey(LimitRequest.Parameters, true);
+            using var key = parameters.CreateSubKey("CurrentBoot", true, RegistryOptions.Volatile);
+            key.SetValue(PackageRegister.WakeKey, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 10 +
+                (int)result.Status, RegistryValueKind.QWord);
+        }
+        catch (Exception) { LogStart("Cannot publish resume result to the recorder.", false); }
+    }
+
+    async Task ServeAsync(NamedPipeServerStream pipe, CancellationToken stopping)
     {
         while (!stopping.IsCancellationRequested)
         {
@@ -145,7 +190,7 @@ sealed class PowerService : ServiceBase
                 if (!LimitRequest.TryParse(bytes, out var request)) result = new(-4);
                 else
                 {
-                    try { result = Handle(request); }
+                    try { lock (powerGate) { stopping.ThrowIfCancellationRequested(); result = Handle(request); } }
                     catch (Exception) { result = new(-2); }
                 }
                 timeout.CancelAfter(TimeSpan.FromSeconds(2));
@@ -164,6 +209,7 @@ sealed class PowerService : ServiceBase
     protected override void OnStop()
     {
         stop.Cancel();
+        lock (powerGate) { } // Let an in-flight write finish verification before shutdown.
         try { loop?.GetAwaiter().GetResult(); }
         catch (OperationCanceledException) { }
         listener?.Dispose();

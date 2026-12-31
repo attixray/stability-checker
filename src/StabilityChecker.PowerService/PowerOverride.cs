@@ -30,7 +30,8 @@ internal sealed record PowerOverride(int Boot, ulong Baseline, ulong Applied, ul
         return state;
     }
 
-    internal static LimitReply Execute(LimitRequest request, ulong units, ulong live, Func<ulong> read, Action<ulong> write)
+    internal static LimitReply Execute(LimitRequest request, ulong units, ulong live, Func<ulong> read,
+        Action<ulong> write, bool resume = false)
     {
         int boot = CurrentBoot;
         using var parameters = Registry.LocalMachine.CreateSubKey(LimitRequest.Parameters, true);
@@ -41,11 +42,11 @@ internal sealed record PowerOverride(int Boot, ulong Baseline, ulong Applied, ul
             else key.SetValue(Name, state.Encode(), RegistryValueKind.Binary);
             if (Decode(key.GetValue(Name), boot) != state) throw new IOException("Rollback record not saved");
         }
-        return Change(request, units, live, boot, Decode(key.GetValue(Name), boot), Save, read, write);
+        return Change(request, units, live, boot, Decode(key.GetValue(Name), boot), Save, read, write, resume);
     }
 
     internal static LimitReply Change(LimitRequest request, ulong units, ulong live, int boot, PowerOverride? state,
-        Action<PowerOverride?> save, Func<ulong> read, Action<ulong> write)
+        Action<PowerOverride?> save, Func<ulong> read, Action<ulong> write, bool resume = false)
     {
         if (!request.Valid || request.Action is not (LimitAction.Apply or LimitAction.Restore)) return new(-4);
         LimitReply Report(ulong raw) => new(PowerLimits.Pack(raw), units, raw);
@@ -54,6 +55,16 @@ internal sealed record PowerOverride(int Boot, ulong Baseline, ulong Applied, ul
         ulong current = live & PowerLimits.Fields;
         bool restore = request.Action == LimitAction.Restore;
         if (state?.Boot != boot) state = null;
+        if (resume)
+        {
+            if (restore) return new(-4);
+            ulong desired = PowerLimits.Encode(live, request.PL1, request.PL2) & PowerLimits.Fields;
+            if (current == desired) return Report(live);
+            // Only reverse a reset to the exact pair saved before our first
+            // change this boot. Never adopt another controller's pair on wake.
+            if (state == null || state.Pending != 0) return new(-9);
+            if (current != state.Baseline || desired != state.Applied) return new(-10);
+        }
         if (state != null && current != state.Applied && (state.Pending == 0 || current != state.Pending) && current != state.Baseline)
         {
             // Another controller changed the pair. Never undo that controller's settings.

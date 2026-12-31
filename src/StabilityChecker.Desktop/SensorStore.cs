@@ -268,6 +268,7 @@ sealed class SensorStore : IDisposable
                 stamp = DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime();
             var values = Enumerable.Repeat(double.NaN, Samples.Keys.Length).ToArray();
             Dictionary<Signal, double>? board = null;
+            long wakeResult = 0;
             try
             {
                 using var json = JsonDocument.Parse(cursor.GetString(2));
@@ -277,6 +278,13 @@ sealed class SensorStore : IDisposable
                         if (field.Value.ValueKind != JsonValueKind.Number || !field.Value.TryGetDouble(out double n) || !double.IsFinite(n))
                             continue;
                         string key = field.Name;
+                        if (key == PackageRegister.WakeKey)
+                        {
+                            if (n > 0 && n < 100_000_000_000_000 && n == Math.Truncate(n) &&
+                                n % 10 is >= 1 and <= 4 && ms - (long)n / 10 is >= -1000 and < 35000)
+                                wakeResult = (long)n;
+                            continue;
+                        }
                         if (!channels.TryGetValue(key, out var signal))
                         {
                             signal = Signal.Parse(key);
@@ -289,7 +297,7 @@ sealed class SensorStore : IDisposable
                     }
             }
             catch (JsonException) { /* keep a visible gap at this timestamp */ }
-            readings.Add(new(ms, stamp, values, BootId: cursor.GetInt64(3), BoardValues: board));
+            readings.Add(new(ms, stamp, values, BootId: cursor.GetInt64(3), BoardValues: board, WakeResult: wakeResult));
         }
         return readings.ToArray();
     }

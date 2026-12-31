@@ -86,6 +86,20 @@ using (var writer = SensorStore.Open(dbpath, false))
         "Throttle lanes track gaps and viewport edges, duty cycle and CSV");
     session.TrimBefore(session.LastMs);
     Assert(session.ThrottleMask == 0, "Expired samples release lanes");
+    q.CommandText = """
+        UPDATE samples SET data = json_set(data, '$.CPU_PL1_W', CASE WHEN t < $last THEN 253 ELSE 150 END,
+            '$.CPU_PL2_W', CASE WHEN t < $last THEN 253 ELSE 200 END,
+            '$.CPU_ResumeCheck', CASE WHEN t < $last THEN 0 ELSE $last * 10 + 2 END)
+        WHERE boot=3 AND t >= $first
+        """;
+    q.ExecuteNonQuery();
+    session.Replace(3, source.Poll(-1, 0, -1).Frames);
+    Assert(double.IsNaN(session.Get(Signal.PL1, session.First)) && session.Window(Signal.PL1).Stats.Min == 150 &&
+        session.Window(Signal.PL2).Stats.Max == 253 && session.Get(Signal.PL2, session.Now) == 200 &&
+        session.Table(2).Contains(Signal.PL1) && session.Export().Contains("CPU_PL1_W,CPU_PL2_W") &&
+        session.Events().Count(e => e.Title == "CPU limits changed") == 1 &&
+        session.Events().Single(e => e.Title == "CPU limits after wake").Detail.Contains("reapplied"),
+        "Real PL fields, gaps, change event, deduplicated wake result and CSV");
     q.CommandText = "DELETE FROM samples WHERE boot=3"; q.ExecuteNonQuery();
     Console.WriteLine("OK  Throttle history, simultaneous lanes, gaps, trimming and CSV");
 }
@@ -541,6 +555,7 @@ Console.WriteLine("OK  Power service commands, validation and readback");
     Console.WriteLine("OK  Database budget, rollover, live resize, oldest-first eviction and integrity");
 }
 SensorChecks.Run(temp.Root);
+WakeChecks.Run();
 PowerDialogChecks.Run(temp.Root);
 ServiceUpdateChecks.Run(temp.Root);
 if (args.Contains("--native"))

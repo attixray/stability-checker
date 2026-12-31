@@ -142,6 +142,7 @@ sealed class SensorSource : IDisposable
     {
         var frame = new SensorFrame();
         frame.Collect(sensors.Hardware, telemetry);
+        PackageRegister.Sample(frame.Values);
         if (openError != null) frame.Notes.Add($"Board initialization error: {openError}");
         if (thinkPad != null)
             thinkPad.Sample(frame.Values, frame.Notes.Add);

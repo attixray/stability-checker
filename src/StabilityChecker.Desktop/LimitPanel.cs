@@ -53,6 +53,18 @@ sealed partial class Dashboard
         LimitPlan? baseline, startup;
         bool boot, profileKnown, restore, pendingSave, busy, writable;
         readonly CpuRange cpu;
+        readonly bool wakeAware = SupportsWake();
+        static bool SupportsWake()
+        {
+            try
+            {
+                using var service = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                    @"SYSTEM\CurrentControlSet\Services\StabilityCheckerPower");
+                return Version.TryParse(service?.GetValue("StabilityCheckerVersion") as string, out var version)
+                    && version >= new Version(1, 0, 26);
+            }
+            catch (Exception) { return false; }
+        }
         bool supported => cpu.Supported;
         string readingHint = "Waiting for a live reading from the power service.";
         LimitPlan Input => new(Watts(pl1), Watts(pl2));
@@ -94,7 +106,11 @@ sealed partial class Dashboard
                 Field("PL1  ·  Sustained power", pl1, "Limits average CPU package power.", longTime),
                 Field("PL2  ·  Short bursts", pl2, "Controls brief spikes in CPU power.", shortTime));
             var restoreRow = Col("*,Auto", V(3, Text("Restore previous CPU limits", 13, Fg, 600), restoreText), restoreHost);
-            profile = Col("*,Auto", V(4, Text("Apply saved targets at Windows startup", 14, Fg, 600), bootText), switchHost);
+            var profileLabel = Text(wakeAware ? "Apply at startup and check after wake" :
+                "Apply saved targets at Windows startup", 14, Fg, 600);
+            profileLabel.Tip(wakeAware ? "After wake, reapply only if both limits match the original pair for this boot."
+                : "Update the CPU power service using the full installer to enable wake checks.");
+            profile = Col("*,Auto", V(4, profileLabel, bootText), switchHost);
 
             var cancel = UI.Button("close", "Cancel", Cancel);
             ok = UI.Button("check", "OK", async () => await Confirm(), true);
@@ -258,9 +274,10 @@ sealed partial class Dashboard
                 : $"PL2 allows up to {pair.PL2 - pair.PL1} W more than PL1 for short bursts.";
             var nextBoot = Edited || ProfileChanged ? pair : startup;
             bootText.Text = !profileKnown ? "Could not read the startup profile. Retrying…"
-                : !boot || restore ? "The service will leave CPU limits unchanged at startup."
+                : !boot || restore ? "The service will leave CPU limits unchanged."
                 : nextBoot is { Valid: true }
-                    ? $"PL1 {nextBoot.PL1} W / PL2 {nextBoot.PL2} W at Windows startup or service restart."
+                    ? $"PL1 {nextBoot.PL1} W / PL2 {nextBoot.PL2} W" +
+                        (wakeAware ? " at service start. Check 3 s after wake." : " at Windows startup or service restart.")
                     : "Enter valid limits for the startup profile.";
             restoreText.Text = restore ? "OK restores previous limits and turns off startup." : "Turns off the startup profile. Keeps saved targets.";
             if (failure == null)

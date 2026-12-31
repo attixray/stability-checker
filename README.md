@@ -6,7 +6,7 @@ Stability Checker records Windows hardware readings in a size-limited database s
 
 ![Default five-minute view with CPU temperature, usage and power overlaid above the recording timeline and voltage readings](docs/images/overview.png)
 
-*Screenshots use simulated readings. Settings shows the 1.0.25 service update option. The other views show 1.0.24.*
+*Screenshots use simulated readings. Power history shows 1.0.26, Settings shows 1.0.25, and the other views show 1.0.24.*
 
 ## First recording
 
@@ -35,7 +35,17 @@ Enter whole watts within the displayed range, with PL1 at or below PL2. The [mod
 
 **Remove override** queues a reset. Choose **Undo** to cancel it. Confirming with **OK** turns off the startup profile and restores the PL1 and PL2 values that were active before Stability Checker first changed them during this Windows boot. The protected rollback record expires on reboot. If no record exists or a different controller has changed the pair, the service leaves the live values alone.
 
-Turn on **Apply saved targets at Windows startup** and press **OK** to use the displayed limits at startup. When enabled, confirming new limits updates that profile. Changing just the startup switch and confirming it leaves the active limits alone. The service applies its profile once when it starts, including before Windows sign-in. Switching it off prevents future startup writes. Restart Windows to let firmware initialize the limits again, or confirm **Remove override** to undo the change immediately. Firmware and other power controls can override the MSR values.
+Turn on **Apply at startup and check after wake** and press **OK** to save the profile. Changing just the switch leaves the active limits alone. The power service applies the profile when it starts, including before sign-in. Turning the switch off disables both startup and wake writes. Use **Remove override** to undo the change immediately.
+
+**Upgrading for wake checks?** Run the full 1.0.26 or newer Windows installer and select **Update CPU power service**. In-app updates leave that service alone. Existing startup profiles remain enabled. Updating a running power service restarts it and applies the enabled profile.
+
+Three seconds after Windows resumes, the service checks the active limits if the profile is enabled. If both values returned to the original pair recorded before the app changed them during this boot, the service reapplies the same profile and verifies the result. Matching targets, locked limits, incomplete records and other controllers' settings are left alone. Check **Event log** for recorded wake results and limit changes. The service also reports wake checks to the Windows Application log under `StabilityCheckerPower` even when the dashboard is closed.
+
+### PL1 and PL2 history
+
+Open **Sensor readings → Processors** and Ctrl+click **PL1 · Sustained** and **PL2 · Burst** to compare the actual package limits with **CPU power**. On supported CPUs the elevated reader samples the power limit register about once a second. The built-in recorder can also request a reading from the power service. Disabled limits, unavailable readings and older recordings have blank fields in the `CPU_PL1_W` and `CPU_PL2_W` CSV columns. Other firmware controls may further restrict power.
+
+![CPU power with PL1 and PL2 changing over a five-minute interval](docs/images/power-history.png)
 
 ### Optional Windows service
 
@@ -194,7 +204,7 @@ dotnet run --project src/StabilityChecker.Desktop -c Release --no-build
 To run the checks and build the Windows installer and update feed, use a fresh version number for each release. The packaging script compiles the setup wizard and service installer with the .NET Framework compiler included with Windows. Both the wizard and the desktop app verify the SHA-256 digest of the service installer bundled in the Velopack package before requesting administrator approval.
 
 ```powershell
-./scripts/Pack.ps1 -Version 1.0.25
+./scripts/Pack.ps1 -Version 1.0.26
 ```
 
 Publish the three files from `artifacts/releases/<version>/` together in the same GitHub release. Users only need the setup EXE. Velopack reads `releases.win.json` and downloads the matching full `.nupkg` for in-app updates.
